@@ -1,31 +1,22 @@
 import { ChildInputDocuments } from "../client/child-input-documents";
-import { isDirectUserSource } from "../client/input-source";
 import {
   requestDocumentLeave,
   retainDocumentDrafts,
   verifyRecoveredDraftOwner,
 } from "../client/document-leave";
 import { documentLeaveSelector } from "../client/document-leave-actions";
-import type { ConversationHostFlavor } from "../client/types";
-import { ClientPlugins, type PluginInput } from "./client-plugins";
-import { retainPermissionDecisions } from "../client/permission-decisions";
 import { userTaskInputAllowed } from "../client/session-kind";
-import type { PermissionProposal } from "../client/types";
-import type { NativeSessionList } from "../client/types";
-import { diagnosticMessage, reportDiagnostic } from "../client/diagnostics";
+import { isDirectUserSource } from "../client/input-source";
+import { ClientPlugins } from "./client-plugins";
+import { reportDiagnostic } from "../client/diagnostics";
+import { applyDisplayWindow, mergeDisplayMessage, readDisplayWindow } from "../client/display-window";
 import {
-  historicalImages,
-  restoredImages,
-  uploadInputImages,
-  uploadDraftImages,
   validateImageBatch,
   validateImageFile,
 } from "./image-attachments";
 import { createConversationRegistry } from "../client/conversation/registry";
 import { publishTranscript } from "../client/conversation/assembler";
 import { RoundLimitController } from "./round-limit";
-import type { HostLifecycleTrigger } from "../client/api";
-import { failureText } from "../client/failure";
 import { traceEvent } from "../client/trace";
 import {
   coherentHistoryRange,
@@ -34,57 +25,36 @@ import {
   sameSelectedHistory,
   type HistoryPage,
 } from "../client/loaded-messages";
-import { inlineImage } from "../client/images";
-import { draftParts, parseSlash, turnFitsBudget } from "./composer-draft";
-import {
-  inboxItemKey,
-  inboxInputEditable,
-  inboxMutationBusy,
-  sessionInboxMutationBusy,
-} from "./inbox-draft";
-import { hostReadiness, hostStatePatch, projectHostSnapshot, selectedProjectId } from "./host-readiness";
-import {
-  prepareHostCandidate,
-  preparedHostCandidate,
-  quarantinedHost,
-  quarantineHost,
-  clearHostQuarantine,
-  forgetProjectQuarantine,
-  hostTerminalCode,
-} from "../client/host-quarantine";
+import { turnFitsBudget } from "./composer-draft";
+import { advertisedFrameBytes } from "../client/socket/application-frames";
+import { hostReadiness, selectedProjectId } from "./host-readiness";
 import { isNativeStatistics } from "../client/statistics";
 import { t } from "../i18n";
-import type {
-  ComposerImage,
-  CompactLifecycle,
-  NativeExecutionContentPage,
-} from "../client/types";
-import {
-  hostCarrier,
-  hostPreferenceScope,
-  hostLocator,
-  rememberHost,
-} from "../client/host-locators";
+import type { ComposerImage } from "../client/types";
+import { hostPreferenceScope } from "../client/host-locators";
 
 /** Visited sessions rendered from memory on return (v0.1.14 Q5). */
 const SESSION_CACHE_LIMIT = 8;
-const OPEN_RECEIPT = new Set(["unknown", "accepted", "running"]);
+const RECEIVE_FRAME_LIMIT = 512;
+const RECEIVE_BYTE_LIMIT = 16 * 1024 * 1024;
+
+function canDeferLiveProjection(event: NativeEvent): boolean {
+  if (event.event !== "model_observation") return false;
+  const { data } = event;
+  return data.display_graph_version === 1 &&
+    Number.isSafeInteger(data.live_revision) &&
+    typeof data.attempt_id === "string" &&
+    (data.phase === "text_delta" || data.phase === "reasoning_delta" ||
+      data.phase === "tool_call_delta");
+}
+
 const LIVE_PHASES = new Set([
   "started",
   "text_delta",
   "reasoning_delta",
   "tool_call_delta",
 ]);
-const FAILED_RECEIPT = new Set(["failed", "cancelled", "interrupted"]);
-
-function sameImageIds(images: { id: string }[], ids: string[]) {
-  return (
-    images.length === ids.length &&
-    images.every((image, index) => image.id === ids[index])
-  );
-}
-import { DisplayFragments } from "../client/display-replay";
-import { ApiClient, CommandError } from "../client/api";
+import { ApiClient, CommandError, type HostLifecycleTrigger } from "../client/api";
 import { materialize } from "../client/increments";
 
 import {
@@ -109,9 +79,7 @@ import {
   applySnapshot,
   applyEvent,
   flushProjectedDisplay,
-  projectRetryReceipt,
   createTranscript,
-  createBlock,
   suspendPreviews,
   sessionView,
   subscriptionOrder,
@@ -120,24 +88,25 @@ import { SessionSocket } from "../client/socket/session";
 import type {
   AppState,
   AppAction,
+  SessionPluginTab,
+  SessionViewMode,
+  CompactLifecycle,
   NativeEvent,
+  NativeExecutionContentPage,
+  NativeDisplayBlockPage,
+  NativePartialOutput,
+  NativeDisplayMessageEvidence,
   NativeOwnerEvent,
   NativeSession,
   NativeSnapshot,
-  NativeDisplayBatch,
   NativeSubscription,
   NativeProject,
-  NativeHostState,
   NativeHostReadiness,
-  NativeHostCause,
   NativeOperation,
+  NativeSessionList,
   Capabilities,
   AgentInfo,
-  PolicySnapshot,
   NativeModelCatalog,
-  NativeChildren,
-  NativeChildDetail,
-  PermissionRequest,
   PermissionRequests,
   Transcript,
   Block,
@@ -148,16 +117,34 @@ import {
   effectiveDraftDefaults,
   parseLocation,
   sessionPath,
-  selectedModel,
   modelChoices,
+  type AppRoute,
 } from "./model";
+import {
+  dashboardHash,
+  parseDashboardPath,
+  type DashboardLocation,
+} from "../client/dashboard-route";
 import { savePreference } from "../client/storage";
 import {
   applyTheme,
-  normalizeThemePreference,
   watchSystemTheme,
 } from "../client/theme";
-import { normalizeLocalePreference, syncLocaleFromPreference } from "../i18n";
+import { syncLocaleFromPreference } from "../i18n";
+import { PermissionController } from "./store/permissions";
+import { CompactionController } from "./store/compaction";
+import { SessionDetailsController } from "./store/session-events";
+import { StoreHostController } from "./store/host-controller";
+import { InboxAndSubmissionController } from "./store/inbox-turn";
+import { MessageImageFallbackRegistry } from "./store/image-fallbacks";
+import { handlePopupDispatch } from "./store/dispatch-popups";
+import { handleSecondaryDispatch } from "./store/dispatch-actions";
+
+function currentHistoryIndex() {
+  return (window as Window & {
+    navigation?: { currentEntry: { index: number } | null };
+  }).navigation?.currentEntry?.index;
+}
 
 export class AppStore {
   state: AppState = initialState();
@@ -172,7 +159,10 @@ export class AppStore {
     () => this.api,
     (value, sessionId) => {
       if (sessionId === this.state.sessionId)
-        this.update({ publicState: value, publicStateOmitted: false });
+        this.update({
+          publicState: (value as AppState["publicState"]) ?? null,
+          publicStateOmitted: false,
+        });
     },
     (message) => this.toast(message, "error"),
   );
@@ -182,7 +172,6 @@ export class AppStore {
   }
   private defaultsRead = 0;
   private catalogRead = 0;
-  private projectAgentCatalogRead = 0;
   private draftAgentExplicit = false;
   private draftModeExplicit = false;
 
@@ -357,10 +346,10 @@ export class AppStore {
     }
     this.update({
       clientTools: binding,
-      permissionProposals: this.proposalProjection(),
+      permissionProposals: this.permissions.proposalProjection(),
       transcript: {
         ...this.state.transcript,
-        pendingPermission: this.permissionProjection(),
+        pendingPermission: this.permissions.projection(),
         pendingQuestions: this.clientTools.questions,
         todos,
       },
@@ -419,279 +408,118 @@ export class AppStore {
         );
     }
   }
-  private permissionParent: string | null = null;
-  private permissionRequests = new Map<string, PermissionRequest>();
-  private permissionSettled = new Set<string>();
-  private permissionProposals = new Map<string, PermissionProposal>();
-  private proposalSettled = new Set<string>();
-  private proposalSubmitting = new Set<string>();
-  private permissionSubmitting = new Set<string>();
-  private permissionSync = 0;
-  private childRead = 0;
-  private childrenRead = 0;
-  private permissionProjection() {
-    const executor =
-      this.state.connection === "ws" &&
-      this.clientTools.canInteract &&
-      this.clientTools.sessionId === this.state.sessionId;
-    const requests = [...this.permissionRequests.values()].filter(
-      (request) =>
-        request.parent_session_id === this.state.sessionId &&
-        !this.permissionSettled.has(request.request_id),
+  private readonly permissions = new PermissionController({
+    getState: () => this.state,
+    update: (value) => this.update(value),
+    getLifecycle: () => this.lifecycle,
+    getClientTools: () => this.clientTools,
+    getSessionSocket: () => this.sessionSocket,
+    getApi: () => this.api,
+    resetRoundLimits: (parent) => this.roundLimits.reset(parent),
+    toast: (text, kind) => this.toast(text, kind),
+  });
+  private readonly details = new SessionDetailsController({
+    getState: () => this.state,
+    update: (value) => this.update(value),
+    getLifecycle: () => this.lifecycle,
+    getAttaching: () => this.attaching,
+    getSubscription: () => this.subscription,
+    getApi: () => this.api,
+    supports: (method) => this.supports(method),
+    call: (method, params, sessionId) => this.call(method, params, sessionId),
+  });
+  private readonly host = new StoreHostController({
+    getState: () => this.state,
+    update: (value) => this.update(value),
+    getApi: () => this.api,
+    getLifecycle: () => this.lifecycle,
+    getAttaching: () => this.attaching,
+    supports: (method) => this.supports(method),
+    call: (method, params, sessionId) => this.call(method, params, sessionId),
+    toast: (text, kind) => this.toast(text, kind),
+    newChat: (activateBrowser) => this.newChat(activateBrowser),
+    applyDraftAgentDefaults: () => this.applyDraftAgentDefaults(),
+    refreshDraftDefaults: () => this.refreshDraftDefaults(),
+    attach: (sessionId, silent, loadMore, preserveComposer, activateRuntime) =>
+      this.attach(sessionId, silent, loadMore, preserveComposer, activateRuntime),
+    snapshot: (snapshot) => this.snapshot(snapshot),
+  });
+  private readonly compaction = new CompactionController({
+    getState: () => this.state,
+    update: (value) => this.update(value),
+    getLifecycle: () => this.lifecycle,
+    getComposerRoute: () => this.composerRoute,
+    getDraftEpoch: () => this.draftEpoch,
+    getSubscription: () => this.subscription,
+    supports: (method) => this.supports(method),
+    editableComposer: () => this.editableComposer(),
+    clearComposer: () => this.clearComposer(),
+    snapshot: (snapshot) => this.snapshot(snapshot),
+    call: (method, params, sessionId) => this.call(method, params, sessionId),
+  });
+  private readonly imageFallbacks = new MessageImageFallbackRegistry();
+  private currentMemoryScope(): string {
+    return (
+      this.memoryScope ??
+      JSON.stringify([
+        this.api.base,
+        this.state.authSession?.principal?.owner ?? null,
+      ])
     );
-    return requests.length
-      ? {
-          requests: requests.map((request) => ({
-            ...request,
-            observer: !executor,
-            submitting: this.permissionSubmitting.has(request.request_id),
-            disabled:
-              !executor ||
-              this.permissionSubmitting.has(request.request_id) ||
-              request.expires_at_ms <= Date.now(),
-          })),
-        }
-      : null;
   }
-  private proposalProjection() {
-    const executor =
-      this.state.connection === "ws" &&
-      this.clientTools.canInteract &&
-      this.clientTools.sessionId === this.state.sessionId;
-    return [...this.permissionProposals.values()]
-      .filter(
-        (proposal) =>
-          proposal.parent_session_id === this.state.sessionId &&
-          !this.proposalSettled.has(proposal.proposal_id),
-      )
-      .map((proposal) => ({
-        ...proposal,
-        observer: !executor,
-        submitting: this.proposalSubmitting.has(proposal.proposal_id),
-        disabled:
-          !executor ||
-          this.proposalSubmitting.has(proposal.proposal_id) ||
-          proposal.expires_at_ms <= Date.now(),
-      }));
-  }
-  private projectPermissions() {
-    this.update({
-      permissionProposals: this.proposalProjection(),
-      transcript: {
-        ...this.state.transcript,
-        pendingPermission: this.permissionProjection(),
-      },
-    });
-  }
-  private resetPermissions(parent: string | null = null) {
-    this.update({ permissionDecisions: [] });
-    this.roundLimits.reset(parent);
-    this.permissionParent = parent;
-    this.permissionRequests.clear();
-    this.permissionProposals.clear();
-    this.proposalSettled.clear();
-    this.proposalSubmitting.clear();
-    this.permissionSettled.clear();
-    this.permissionSubmitting.clear();
-    this.permissionSync++;
-  }
-  /** Install the pending set delivered by the selected Session socket. An
-   * argument-free call is the explicit RefreshPermissions control: reconnect
-   * with its watermark and await the new subscribed pending set. */
-  private refreshPermissions(
-    snapshot?: PermissionRequests | null,
-  ): Promise<void> {
-    const parent = this.state.sessionId;
-    if (!parent) return Promise.resolve();
-    if (snapshot === undefined)
-      return this.sessionSocket?.refresh().then(() => {}) ?? Promise.resolve();
-    if (snapshot === null) {
-      this.permissionRequests.clear();
-      this.permissionProposals.clear();
-      this.projectPermissions();
-      return Promise.resolve();
-    }
-    if (this.state.connection !== "ws" || snapshot.parent_session_id !== parent)
-      return Promise.resolve();
-    this.permissionSync++;
-    const decisions = retainPermissionDecisions(
-      this.state.permissionDecisions ?? [],
-      snapshot.decisions ?? [],
-      parent,
-    );
-    this.update({ permissionDecisions: decisions });
-    for (const decision of decisions)
-      this.permissionSettled.add(decision.request_id);
-    this.permissionRequests.clear();
-    this.permissionProposals.clear();
-    for (const result of snapshot.proposal_results ?? []) {
-      if (result.status === "persisting" || result.status === "outcome_unknown")
-        this.proposalSubmitting.add(result.proposal_id);
-      else {
-        this.proposalSettled.add(result.proposal_id);
-        this.proposalSubmitting.delete(result.proposal_id);
-      }
-    }
-    for (const proposal of snapshot.proposals ?? []) {
-      if (
-        proposal.parent_session_id === parent &&
-        !this.proposalSettled.has(proposal.proposal_id)
-      )
-        this.permissionProposals.set(proposal.proposal_id, proposal);
-    }
-    // Settled tombstones fence a pending set captured before its live settlement.
-    for (const request of snapshot.requests ?? []) {
-      if (
-        request.parent_session_id === parent &&
-        !this.permissionSettled.has(request.request_id)
-      )
-        this.permissionRequests.set(request.request_id, request);
-    }
-    this.projectPermissions();
-    return Promise.resolve();
-  }
-  private permissionEventVersion = 0;
-  private async replyPermission(requestId: string, decision: string) {
-    if (decision !== "allow" && decision !== "deny")
-      throw Error(t("error.permission.onceOnly"));
-    const parent = this.state.sessionId;
-    const request = this.permissionRequests.get(requestId);
-    const binding = this.clientTools.binding;
-    if (
-      !parent ||
-      !request ||
-      request.parent_session_id !== parent ||
-      this.permissionSettled.has(requestId)
-    )
-      throw Error(t("error.permission.ended"));
-    if (this.permissionSubmitting.has(requestId)) return;
-    if (
-      this.state.connection !== "ws" ||
-      !this.clientTools.canInteract ||
-      this.clientTools.sessionId !== parent
-    )
-      throw Error(t("error.permission.observer"));
-    if (request.expires_at_ms <= Date.now())
-      throw Error(t("error.permission.expired"));
-    const lease = binding?.lease_id;
-    const cycle = this.lifecycle;
-    this.permissionSubmitting.add(requestId);
-    this.projectPermissions();
-    let outcomeUnknown = false;
-    try {
-      const result = await this.api.request<{
-        request_id: string;
-        decision: string;
-        remembered: boolean;
-      }>(
-        "permission.reply",
-        { request_id: requestId, ...(lease ? { lease_id: lease } : {}), decision },
-        parent,
-      );
-      if (
-        result.request_id !== requestId ||
-        !["allow", "deny"].includes(result.decision) ||
-        result.remembered !== false
-      )
-        throw new CommandError(
-          "invalid_result",
-          t("error.permission.unconfirmed"),
-          false,
-          true,
-        );
-      // Keep the request disabled until authoritative settlement/snapshot arrives.
-      if (cycle === this.lifecycle && parent === this.state.sessionId) {
-        this.permissionSettled.add(requestId);
-        this.permissionRequests.delete(requestId);
-        this.projectPermissions();
-      }
-    } catch (error) {
-      outcomeUnknown = error instanceof CommandError && error.outcomeUnknown;
-      if (outcomeUnknown) {
-        const receipt = await this.api.request<{ request_id: string; decision: string; remembered: boolean }>(
-          "client_tools.decision", { kind: "permission", request_id: requestId }, parent).catch(() => null);
-        if (cycle === this.lifecycle && parent === this.state.sessionId && receipt?.request_id === requestId &&
-            ["allow", "deny"].includes(receipt.decision) && receipt.remembered === false) {
-          outcomeUnknown = false;
-          this.permissionSettled.add(requestId);
-          this.permissionRequests.delete(requestId);
-          this.projectPermissions();
-          return;
-        }
-      }
-      if (cycle === this.lifecycle && parent === this.state.sessionId) {
-        // No auto resend: refresh current authority after conflict/timeout/disconnect.
-        this.projectPermissions();
-      }
-      throw error;
-    } finally {
-      if (!outcomeUnknown) this.permissionSubmitting.delete(requestId);
-      if (cycle === this.lifecycle && parent === this.state.sessionId)
-        this.projectPermissions();
-    }
-  }
-  private async replyProposal(proposalId: string, accept: boolean) {
-    const parent = this.state.sessionId;
-    const proposal = this.permissionProposals.get(proposalId);
-    const binding = this.clientTools.binding;
-    if (
-      !parent ||
-      !proposal ||
-      proposal.parent_session_id !== parent ||
-      this.proposalSettled.has(proposalId)
-    )
-      throw Error(t("error.permission.ended"));
-    if (this.proposalSubmitting.has(proposalId)) return;
-    if (
-      this.state.connection !== "ws" ||
-      !this.clientTools.canInteract ||
-      this.clientTools.sessionId !== parent
-    )
-      throw Error(t("error.permission.observer"));
-    if (proposal.expires_at_ms <= Date.now()) {
-      this.permissionProposals.delete(proposalId);
-      this.projectPermissions();
-      return;
-    }
-    const cycle = this.lifecycle;
-    this.proposalSubmitting.add(proposalId);
-    this.projectPermissions();
-    let unknown = false;
-    try {
-      const result = await this.api.request<
-        import("../client/types").PermissionProposalResult
-      >(
-        "permission.proposal.reply",
-        { proposal_id: proposalId, ...(binding?.lease_id ? { lease_id: binding.lease_id } : {}), accept },
-        parent,
-      );
-      if (cycle === this.lifecycle && parent === this.state.sessionId) {
-        if (result.status === "persisting" || result.status === "outcome_unknown") unknown = true;
-        else {
-          this.proposalSettled.add(proposalId);
-          this.permissionProposals.delete(proposalId);
-        }
-      }
-    } catch (error) {
-      unknown = error instanceof CommandError && error.outcomeUnknown;
-      if (unknown) {
-        const receipt = await this.api.request<import("../client/types").PermissionProposalResult>(
-          "client_tools.decision", { kind: "permission_proposal", request_id: proposalId }, parent).catch(() => null);
-        if (cycle === this.lifecycle && parent === this.state.sessionId && receipt?.proposal_id === proposalId &&
-            ["accepted", "declined", "expired", "stale", "failed"].includes(receipt.status)) {
-          unknown = false;
-          this.proposalSettled.add(proposalId);
-          this.permissionProposals.delete(proposalId);
-          return;
-        }
-      }
-      throw error;
-    } finally {
-      if (!unknown) this.proposalSubmitting.delete(proposalId);
-      if (cycle === this.lifecycle && parent === this.state.sessionId)
-        this.projectPermissions();
-    }
-  }
+  private readonly inboxTurn = new InboxAndSubmissionController({
+    getState: () => this.state,
+    update: (value) => this.update(value),
+    getApi: () => this.api,
+    getPlugins: () => this.plugins,
+    getLifecycle: () => this.lifecycle,
+    getAttaching: () => this.attaching,
+    getComposerRoute: () => this.composerRoute,
+    getDraftEpoch: () => this.draftEpoch,
+    setTranscriptDirect: (transcript) => {
+      this.state.transcript = transcript;
+    },
+    editableComposer: () => this.editableComposer(),
+    clearComposer: () => this.clearComposer(),
+    toast: (text, kind) => this.toast(text, kind),
+    call: (method, params, sessionId) => this.call(method, params, sessionId),
+    compact: (instruction, sourceDraft) =>
+      this.compaction.compact(instruction, sourceDraft),
+    draftAgentRow: (name, renderedRow) => this.draftAgentRow(name, renderedRow),
+    toolDefinitions: () => this.toolDefinitions(),
+    upsert: (session) => this.upsert(session),
+    attach: (sessionId, silent, loadMore, preserveComposer, activateRuntime) =>
+      this.attach(sessionId, silent, loadMore, preserveComposer, activateRuntime),
+    getDraftFlavor: () => this.host.draftFlavor(),
+    ensureDraftConversationId: () => this.host.ensureDraftConversationId(),
+    getDraftConversationId: () => this.host.getDraftConversationId(),
+    connectBrowserConversation: (id, draft) =>
+      this.host.connectBrowserConversation(id, draft),
+    getInterruptFence: () => this.interruptFence,
+    captureImageFallbacks: (sessionId, operationId, images) =>
+      this.imageFallbacks.captureInitial(
+        this.currentMemoryScope(),
+        sessionId,
+        operationId,
+        images,
+      ),
+    reconcileImageFallbacks: (sessionId, operationId, prepared, parts) =>
+      this.imageFallbacks.reconcileSubmittedParts(
+        this.currentMemoryScope(),
+        sessionId,
+        operationId,
+        prepared,
+        parts,
+      ),
+    promoteImageFallbacks: (sessionId, operationId) =>
+      this.imageFallbacks.promoteSession(
+        this.currentMemoryScope(),
+        sessionId,
+        operationId,
+      ),
+    retireImageFallbacks: (operationId) =>
+      this.imageFallbacks.retireOperation(operationId),
+  });
   submitSecret(requestId: string, values: Record<string, string>) {
     return this.clientTools.submitSecret(requestId, values);
   }
@@ -737,7 +565,9 @@ export class AppStore {
     this.receiveQueue = [];
     this.receiveQueueBytes = 0;
     this.pendingDisplayProjection = null;
-    this.displayFragments = new DisplayFragments();
+    this.droppedPreview = null;
+    this.appliedPreview = 0;
+    this.displayRead = null;
     const socket = this.sessionSocket;
     this.sessionSocket = null;
     this.deferredSessionRecovery = null;
@@ -750,29 +580,9 @@ export class AppStore {
   private attaching = 0;
   // Same-session subscription resyncs do not invalidate draft operations.
   private composerRoute = 0;
-  private hostAttempt = 0;
-  private hostRefresh = 0;
-  private hostStateRevision = 0;
   private hostPoll?: ReturnType<typeof setInterval>;
-  private projectHostWatch?: {
-    projectId: string;
-    owner: string;
-    cycle: number;
-    retry: number;
-    pending?: NativeHostState | null;
-  };
-  private hostObservation?: {
-    projectId: string;
-    attempt: number;
-    cycle: number;
-    navigation: number;
-    owner?: string;
-    dirty: boolean;
-  };
-  private hostAttachment: { attempt: number; projectId: string } | null = null;
   private started = false;
   private bootstrapping = 0;
-  private uncertainCreation = false;
   private unwatchTheme: () => void = () => {};
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -811,7 +621,7 @@ export class AppStore {
     if (
       projectChanged || workspaceKindChanged || hostRouteChanged || ownerChanged
     )
-      this.projectAgentCatalogRead++;
+      this.host.invalidateCatalogReads();
     // A catalog cannot make a different Project or Host route ready.
     if (
       previous.agents === this.state.agents &&
@@ -829,11 +639,12 @@ export class AppStore {
         this.state.authSession?.principal?.owner
     )
       this.state.sessionPluginTab = null;
+    if ((ownerChanged || !this.state.sessionId) && this.state.viewMode === "plugin-management")
+      this.state.viewMode = "chat";
     if (projectChanged || ownerChanged || previous.connection !== this.state.connection ||
         previous.capabilities !== this.state.capabilities)
-      this.syncProjectHostWatch();
-    if (this.projectHostWatch?.pending !== undefined && (oldHost !== host || Object.hasOwn(value, "sessionAttachingId")))
-      queueMicrotask(() => this.flushProjectHostWatch());
+      this.host.syncProjectHostWatch();
+    this.host.onUpdateStateChange(oldHost, value);
     this.plugins.sync(this.state);
     if (Object.hasOwn(value, "transcript"))
       publishTranscript(this.conversation, this.state.transcript);
@@ -857,7 +668,7 @@ export class AppStore {
         "unsupported",
         t("error.unsupported", { name: method, todo: method }),
       );
-    const attempt = this.hostAttempt;
+    const attempt = this.host.attempt;
     const cycle = this.lifecycle;
     const owner = this.state.authSession?.principal?.owner;
     const routeGeneration = this.state.hostConnection?.connectionGeneration;
@@ -876,12 +687,12 @@ export class AppStore {
       );
     } catch (error) {
       if (error instanceof CommandError && error.code === "host_detached") {
-        if (attempt === this.hostAttempt && cycle === this.lifecycle &&
+        if (attempt === this.host.attempt && cycle === this.lifecycle &&
             owner === this.state.authSession?.principal?.owner &&
             routeGeneration === this.state.hostConnection?.connectionGeneration) {
           const readiness = error.details?.readiness as
             NativeHostReadiness | undefined;
-          this.suspendHost(
+          this.host.suspendHost(
             projectId ?? undefined,
             { code: error.code, message: error.message },
             readiness,
@@ -889,95 +700,11 @@ export class AppStore {
           );
           if (this.state.hostConnection?.projectId === projectId &&
               (this.state.hostConnection?.observeRoute || !readiness))
-            void this.observeHostChange(true, true);
+            void this.host.observeHostChange(true, true);
         }
       }
       throw error;
     }
-  }
-  private rememberHostTerminal(projectId: string, code: unknown, reason?: unknown) {
-    if (!hostTerminalCode(code)) return;
-    const project = this.state.projects.find((item) => item.id === projectId);
-    const connection = this.state.hostConnection;
-    if (!project || connection?.projectId !== projectId) return;
-    const candidate = preparedHostCandidate(
-      this.hostScope(), projectId,
-      connection.endpoint || hostLocator(this.hostScope(), project),
-      project.root || ".",
-    );
-    if (candidate) quarantineHost(candidate, code, reason);
-  }
-  /** Execution fences retain a live relay; only known transport loss retires its attempt. */
-  private suspendHost(
-    projectId?: string,
-    cause?: NativeHostCause,
-    readiness?: NativeHostReadiness,
-    preserveTransport = false,
-  ) {
-    if (!projectId) return;
-    const connection = this.state.hostConnection;
-    const matched = connection?.projectId === projectId;
-    if (
-      matched &&
-      readiness &&
-      (connection.connectionGeneration ?? connection.readiness?.connection_generation) &&
-      readiness.connection_generation !==
-        (connection.connectionGeneration ?? connection.readiness?.connection_generation)
-    )
-      return;
-    const connected =
-      readiness?.connected ??
-      (preserveTransport && matched && connection.connected === true);
-    if (matched) {
-      const terminalCause = readiness?.cause ?? cause;
-      if (!connection.observeRoute) this.rememberHostTerminal(projectId, terminalCause?.code);
-      ++this.hostStateRevision;
-      if (!connected) this.hostAttempt++;
-    }
-    this.update({
-      ...(matched
-        ? {
-            agents: [],
-            hostConnection: {
-              ...connection,
-              ...(readiness
-                ? hostStatePatch({
-                    readiness,
-                    connected: readiness.connected,
-                    ready: readiness.ready,
-                  })
-                : {
-                    state: connected ? "unready" : "suspended",
-                    connected,
-                    readiness: undefined,
-                    cause: cause ?? connection.cause,
-                    reason: cause?.code ?? "host_detached",
-                  }),
-              catalogReady: false,
-              catalogError: undefined,
-              restoringSession: !!this.state.sessionId && selectedProjectId(this.state) === projectId,
-            },
-          }
-        : {}),
-      projects: this.state.projects.map((project) =>
-        project.id === projectId
-          ? {
-              ...project,
-              host_connected: connected,
-              status: connected ? "online" : "offline",
-            }
-          : project,
-      ),
-      knownProjects: this.state.knownProjects.map((project) =>
-        project.id === projectId
-          ? {
-              ...project,
-              host_connected: connected,
-              status: connected ? "online" : "offline",
-            }
-          : project,
-      ),
-    });
   }
   private returnedComposer: string | null = null;
   private authTimer: ReturnType<typeof setTimeout> | undefined;
@@ -992,7 +719,7 @@ export class AppStore {
     const remaining = expires! * 1000 - Date.now();
     this.authTimer = setTimeout(
       () => void this.checkAuth(),
-      Math.min(2147483647, remaining > 0 ? remaining : 30000),
+      Math.min(24 * 60 * 60 * 1000, remaining > 0 ? remaining : 30000),
     );
   }
   private requireAuth(verifiedOwner?: string) {
@@ -1017,20 +744,23 @@ export class AppStore {
     this.lifecycle++;
     this.bootstrapping++;
     this.attaching++;
-    this.childRead++;
-    this.childrenRead++;
-    this.hostAttempt++;
+    this.details.bumpAllReads();
+    this.host.onAuthCancelled();
     this.subscription = null;
     this.stopSessionSocket();
-    this.browserPrepared = null;
     this.api.clearHostCredentials();
     this.api.stop();
     this.clientTools.reset();
-    this.resetPermissions();
+    this.permissions.reset();
     // Expiry suspends authority, not the user's selected view or unsent input.
     this.update({
       authSession: { authenticated: false },
       authRequired: true,
+      ...(this.state.pendingSessionCreation ? {
+        pendingSessionCreation: null,
+        isCreatingSession: false,
+        page: "home",
+      } : {}),
       connection: "disconnected",
       sessionAttachingId: null,
       hostConnection: {
@@ -1080,7 +810,7 @@ export class AppStore {
   };
   private foregroundAuth = () => {
     if (document.visibilityState !== "hidden")
-      void this.checkAuth().then(() => this.observeHostChange());
+      void this.checkAuth().then(() => this.host.observeHostChange());
   };
   start() {
     if (this.started) return;
@@ -1093,7 +823,7 @@ export class AppStore {
     this.unwatchTheme = watchSystemTheme(() => {
       if (this.state.theme === "system") this.applyTheme("system");
     });
-    this.hostPoll = setInterval(() => void this.observeHostChange(), 5000);
+    this.hostPoll = setInterval(() => void this.host.observeHostChange(), 5000);
     window.addEventListener("hashchange", this.route);
     window.addEventListener("focus", this.foregroundAuth);
     document.addEventListener("visibilitychange", this.foregroundAuth);
@@ -1107,6 +837,8 @@ export class AppStore {
     this.clientTools.reset();
     this.started = false;
     this.lifecycle++;
+    if (this.state.pendingSessionCreation)
+      this.update({ pendingSessionCreation: null, isCreatingSession: false, page: "home" });
     this.attaching++;
     this.stopSessionSocket();
     this.api.stop();
@@ -1144,22 +876,207 @@ export class AppStore {
     )
       this.update({ theme: preference, resolvedTheme });
   }
-  private route = (event?: HashChangeEvent) => {
-    const destination = parseLocation(location.pathname, location.hash);
+  private dashboardReturnPath: string | null = null;
+  private showDashboard(destination: DashboardLocation, previousHash?: string) {
+    if (this.state.page !== "dashboard" && previousHash !== undefined) {
+      const previous = parseLocation(location.pathname, previousHash);
+      this.dashboardReturnPath =
+        previous.page === "dashboard"
+          ? null
+          : previousHash ||
+            (this.state.sessionId ? `#/${sessionPath(this.state.sessionId)}` : "#/");
+    }
+    this.update({
+      page: "dashboard",
+      dashboardTab: destination.tab,
+      dashboardSubTab: destination.subTab,
+      consoleSettingsSection: destination.settings,
+      pluginId: null,
+      pluginWorkspace: null,
+      rightOverlayOpen: false,
+      popup: { type: "none" },
+    });
+  }
+  private openDashboard(value: unknown) {
+    let raw = "dashboard";
+    if (typeof value === "string") {
+      raw = value === "" ? "dashboard" : value.startsWith("dashboard") ? value : `dashboard/${value}`;
+    } else if (value && typeof value === "object") {
+      const v = value as Partial<DashboardLocation>;
+      if (v.tab) {
+        const hash = dashboardHash(v.tab, { subTab: v.subTab, settings: v.settings });
+        raw = hash.replace(/^#\//, "");
+      }
+    }
+    const destination = parseDashboardPath(raw) ?? {
+      tab: "dashboard",
+      subTab: "overview",
+      settings: "providers",
+    };
+    const previous = location.hash;
+    const next = dashboardHash(destination.tab, {
+      subTab: destination.subTab,
+      settings: destination.settings,
+    });
+    if (next !== previous) history.pushState(null, "", next);
+    this.showDashboard(destination, previous);
+  }
+  private closeDashboard() {
+    const target =
+      this.dashboardReturnPath ||
+      (this.state.sessionId ? `#/${sessionPath(this.state.sessionId)}` : "#/");
+    this.dashboardReturnPath = null;
+    if (location.hash !== target) history.pushState(null, "", target);
+    this.route();
+  }
+  private syncAccountPreferencesPatch(
+    patch: Partial<{ theme: AppState["theme"]; locale: AppState["locale"] }>,
+  ) {
+    const owner = this.state.authSession?.principal?.owner;
+    const current = this.state.accountPreferences;
+    if (!owner || !current) return;
+    const next = {
+      expected_revision: current.revision,
+      operation_id: crypto.randomUUID(),
+      dashboard_default_range: current.dashboard_default_range,
+      low_cache_hit_warn_pct: current.low_cache_hit_warn_pct,
+      relay_default_selection: current.relay_default_selection,
+      default_conversation_flavor: current.default_conversation_flavor,
+      theme: patch.theme ?? current.theme,
+      locale: patch.locale ?? current.locale,
+    };
+    void this.api
+      .saveAccountPreferences(owner, next)
+      .then((saved) => {
+        if (this.state.authSession?.principal?.owner === owner) {
+          this.update({ accountPreferences: saved });
+        }
+      })
+      .catch(() => {});
+  }
+  private loadAccountPreferences(cycle: number) {
+    const owner = this.state.authSession?.principal?.owner;
+    if (!owner) return;
+    void this.api
+      .readAccountPreferences(owner)
+      .then((prefs) => {
+        if (
+          cycle !== this.lifecycle ||
+          this.state.authSession?.principal?.owner !== owner
+        )
+          return;
+        this.update({ accountPreferences: prefs });
+        if (prefs.theme) {
+          savePreference("theme", prefs.theme);
+          this.applyTheme(prefs.theme);
+        }
+        if (prefs.locale) {
+          savePreference("locale", prefs.locale);
+          const resolvedLocale = syncLocaleFromPreference(prefs.locale);
+          if (
+            prefs.locale !== this.state.locale ||
+            resolvedLocale !== this.state.resolvedLocale
+          ) {
+            this.update({ locale: prefs.locale, resolvedLocale });
+          }
+        }
+      })
+      .catch(() => {});
+  }
+  private sessionRouteEntry?: { url: string; index?: number; historyState: unknown };
+  private restoringRoute?: { url: string; resume?: () => void };
+  private approvedRoute?: string;
+  private rememberSessionRoute() {
+    this.sessionRouteEntry = {
+      url: location.href,
+      index: currentHistoryIndex(),
+      historyState: history.state,
+    };
+  }
+  private selectSessionTab(viewMode: SessionViewMode, sessionPluginTab: SessionPluginTab | null = null) {
+    const { sessionId, page } = this.state;
+    if (page === "conversation" && sessionId) {
+      const base = `#/${sessionPath(sessionId)}`;
+      const nextHash = viewMode === "plugin-management" ? `${base}/plugins` : base;
+      const route = parseLocation(location.pathname, location.hash);
+      const entry = { sessionView: { sessionId, viewMode, sessionPluginTab } };
+      if (location.hash !== nextHash && (route.viewMode || viewMode === "plugin-management")) {
+        history.pushState(entry, "", nextHash);
+      } else {
+        history.replaceState({ ...history.state, ...entry }, "");
+      }
+      this.rememberSessionRoute();
+    }
+    this.update({ viewMode, sessionPluginTab });
+  }
+  private showSessionRoute(route: AppRoute) {
+    const sessionView = history.state?.sessionView;
+    const ordinaryView = sessionView?.sessionId === route.sessionId &&
+      ["chat", "trajectory", "state", "prompt"].includes(sessionView.viewMode)
+      ? sessionView : null;
+    const changingTab = route.viewMode === "plugin-management" ||
+      this.state.viewMode === "plugin-management" || ordinaryView !== null;
+    this.rememberSessionRoute();
+    this.update({
+      page: "conversation",
+      pluginId: null,
+      ...(changingTab ? {
+        viewMode: route.viewMode ?? ordinaryView?.viewMode ?? "chat",
+        sessionPluginTab: route.viewMode ? null : ordinaryView?.sessionPluginTab ?? null,
+      } : {}),
+    });
+  }
+  private route = (event?: HashChangeEvent, priorHash?: string) => {
+    if (this.state.pendingSessionCreation) {
+      if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+      return;
+    }
+    const target = location.href;
+    if (event && event.newURL !== target) return;
+    if (event && this.restoringRoute?.url === target) {
+      const restoration = this.restoringRoute;
+      this.restoringRoute = undefined;
+      restoration.resume?.();
+      return;
+    }
+    const approved = this.approvedRoute === target;
+    this.approvedRoute = undefined;
+    const route = parseLocation(location.pathname, location.hash);
+    const sameSessionTabs = route.page === "conversation" &&
+      this.state.page === "conversation" &&
+      route.sessionId === this.state.sessionId;
+    const managementChanged = sameSessionTabs &&
+      (route.viewMode === "plugin-management") !== (this.state.viewMode === "plugin-management");
     const changesView =
-      destination.page !== this.state.page ||
-      (destination.sessionId &&
-        destination.sessionId !== this.state.sessionId) ||
-      (destination.pluginId ?? null) !== this.state.pluginId;
-    if (event?.oldURL && changesView) {
-      const target = location.href;
-      const previous = event.oldURL;
+      route.page !== this.state.page ||
+      (route.sessionId && route.sessionId !== this.state.sessionId) ||
+      (route.pluginId ?? null) !== (this.state.pluginId ?? null) ||
+      managementChanged ||
+      (route.dashboard &&
+        (route.dashboard.tab !== this.state.dashboardTab ||
+          route.dashboard.subTab !== this.state.dashboardSubTab ||
+          route.dashboard.settings !== this.state.consoleSettingsSection));
+    const leavingManager = this.state.page === "conversation" &&
+      this.state.viewMode === "plugin-management";
+    const source = this.sessionRouteEntry;
+    const previous = event && leavingManager ? source?.url ?? event.oldURL : event?.oldURL;
+    const previousHash = previous ? new URL(previous).hash : priorHash;
+    if (previous && changesView && !approved) {
       const cycle = this.lifecycle;
       const owner = this.state.authSession?.principal?.owner;
       const session = this.state.sessionId;
+      const index = currentHistoryIndex();
+      const delta = (managementChanged || leavingManager) &&
+        source?.url === previous && source.index !== undefined && index !== undefined
+        ? source.index - index : 0;
+      const selector = managementChanged
+        ? documentLeaveSelector({ type: "SelectViewTab", value: route.viewMode ?? "chat" }, this.state)
+        : null;
+      const targetState = history.state;
       let synchronous = true;
       let allowed = false;
-      requestDocumentLeave(() => {
+      let resume: () => void;
+      if (selector !== undefined) requestDocumentLeave(() => {
         if (
           cycle !== this.lifecycle ||
           owner !== this.state.authSession?.principal?.owner ||
@@ -1167,25 +1084,46 @@ export class AppStore {
         )
           return;
         if (synchronous) allowed = true;
-        else {
-          history.replaceState(null, "", target);
-          this.route();
-        }
-      });
+        else resume();
+      }, selector ?? undefined);
+      else allowed = true;
       synchronous = false;
       if (!allowed) {
-        history.replaceState(null, "", previous);
+        if (delta) {
+          // Move back to the guarded entry without overwriting either history entry.
+          const restoration: NonNullable<AppStore["restoringRoute"]> = { url: previous };
+          this.restoringRoute = restoration;
+          resume = () => {
+            const traverse = () => {
+              this.approvedRoute = target;
+              history.go(-delta);
+            };
+            if (this.restoringRoute === restoration) restoration.resume = traverse;
+            else if (location.href === previous) traverse();
+          };
+          history.go(delta);
+        } else {
+          history.replaceState(source?.url === previous ? source.historyState : null, "", previous);
+          resume = () => {
+            if (location.href !== previous) return;
+            history.replaceState(targetState, "", target);
+            if (route.dashboard) this.showDashboard(route.dashboard, previousHash);
+            else this.route(undefined, previousHash);
+          };
+        }
         return;
       }
     }
-    // A route change (Back, Forward, a typed hash) leaves every app menu and
-    // its click-outside backdrop behind, so close them before anything else.
+    // Back, Forward and typed hashes leave app menus and their click-outside backdrop behind.
     this.closeMenus();
-    const route = parseLocation(location.pathname, location.hash);
     if (route.page === "plugins" || route.page === "plugin") {
-      const target = location.hash;
+      if (route.page === "plugin" && previousHash !== undefined) {
+        const origin = parseLocation(location.pathname, previousHash);
+        if (origin.sessionId === route.sessionId && origin.viewMode === "plugin-management")
+          this.expandedPluginReturn = { sessionId: route.sessionId, path: previousHash };
+      }
       const show = () => {
-        if (location.hash === target)
+        if (location.href === target)
           this.update({
             page: route.page,
             pluginId: route.pluginId ?? null,
@@ -1203,17 +1141,13 @@ export class AppStore {
       else show();
       return;
     }
-    if (
-      route.sessionId &&
-      route.sessionId === this.state.sessionId &&
-      this.subscription
-    ) {
-      this.update({ page: "conversation", pluginId: null });
+    if (route.sessionId && route.sessionId === this.state.sessionId && this.subscription) {
+      this.showSessionRoute(route);
       return;
     }
     if (route.sessionId && this.state.connection === "ws")
       void this.attach(route.sessionId).catch((e) => this.toast(String(e)));
-    else if (route.page === "dashboard") this.update({ page: "dashboard" });
+    else if (route.dashboard) this.showDashboard(route.dashboard, previousHash);
     else if (route.page === "home")
       this.update({
         page: "home",
@@ -1232,9 +1166,8 @@ export class AppStore {
   private async connect() {
     if (this.state.authRequired) return;
     const cycle = ++this.lifecycle;
-    this.resetPermissions();
-    this.childRead++;
-    this.childrenRead++;
+    this.permissions.reset();
+    this.details.bumpAllReads();
     this.update({
       childList: null,
       sessionAttachingId: null,
@@ -1282,6 +1215,8 @@ export class AppStore {
             executionHistoryTruncated: false,
             policy: null,
             history: null,
+            historyAvailable: null,
+            travelFailure: null,
           });
         }
         this.memoryScope = ownerScope;
@@ -1298,6 +1233,10 @@ export class AppStore {
           history.replaceState(null, "", returned.route);
           this.returnedComposer = returned.composer;
         }
+      }
+      const initialDashboard = parseLocation(location.pathname, location.hash).dashboard;
+      if (initialDashboard && this.state.page !== "dashboard") {
+        this.showDashboard(initialDashboard);
       }
       this.scheduleAuthCheck();
       clearAutomaticLogin(this.api.base);
@@ -1319,16 +1258,9 @@ export class AppStore {
           this.sessionWatch = null;
           this.earlyListEvents = [];
           this.sessionWatchTicket++;
-          this.browserPrepared = null;
-          const host = this.state.hostConnection;
-          if (host?.conversationId) this.hostAttempt++;
-          if (host?.projectId && (host.carrierMode === "browser_relay_active" ||
-              (!host.carrierMode && host.effectiveTransport === "relay")))
-            this.suspendHost(host.projectId);
-          ++this.hostStateRevision;
-          this.resetPermissions();
-          this.childRead++;
-          this.childrenRead++;
+          this.host.onGlobalSocketClosed();
+          this.permissions.reset();
+          this.details.bumpAllReads();
           this.clientTools.reset();
           this.bootstrapping++;
           this.attaching++;
@@ -1473,7 +1405,7 @@ export class AppStore {
       activeRecord?.project_id === null ||
       this.state.sessions.find((session) => session.id === activeId)
         ?.projectID === null ||
-      (!activeId && (savedProject === "" || this.draftConversationId !== null));
+      (!activeId && (savedProject === "" || this.host.getDraftConversationId() !== null));
     // Catalog order is not a workspace choice. Only a pinned Session or an
     // explicitly remembered/draft Project may select the native Host path.
     const chosen = browserSelected
@@ -1507,11 +1439,12 @@ export class AppStore {
             path: chosen.root,
             label: chosen.name,
           }
-        : { kind: this.savedDraftFlavor() } } : {}),
+        : { kind: this.host.savedDraftFlavor() } } : {}),
     });
+    this.loadAccountPreferences(cycle);
     await this.refreshDraftDefaults();
     if (!current()) return;
-    if (route.page === "dashboard") this.update({ page: "dashboard" });
+    if (route.dashboard) this.showDashboard(route.dashboard);
     const id = this.state.sessionId ?? route.sessionId;
     if (initialAttach) await initialAttach;
     else if (id && this.attaching === navigation) {
@@ -1536,1133 +1469,13 @@ export class AppStore {
     }
     if (chosen && !this.state.sessionId && this.attaching === navigation &&
         this.state.draftWorkspace.projectId === chosen.id)
-      await this.resumeProject(chosen.id, "resume_project:bootstrap");
+      await this.host.resumeProject(chosen.id, "resume_project:bootstrap");
     else if (!chosen && !id) {
-      this.draftConversationId ??= crypto.randomUUID();
-      await this.connectBrowserConversation(
-        this.draftConversationId,
+      const draftId = this.host.ensureDraftConversationId();
+      await this.host.connectBrowserConversation(
+        draftId,
         true,
       ).catch((error) => this.toast(String(error)));
-    }
-  }
-  private savedDraftFlavor(): ConversationHostFlavor {
-    try {
-      const saved = localStorage.getItem(
-        "microcrab.conversation-flavor.v1:" + this.hostScope(),
-      );
-      return saved === "browser_sandbox" ? "browser_sandbox" : "chat_only";
-    } catch {
-      return "chat_only";
-    }
-  }
-  private draftFlavor(): ConversationHostFlavor | undefined {
-    const kind = this.state.draftWorkspace.kind;
-    return kind === "chat_only" || kind === "browser_sandbox"
-      ? kind
-      : undefined;
-  }
-  private hostScope() {
-    return hostPreferenceScope(this.api.base, this.state.authSession);
-  }
-  private hostReadyFor(projectId: string) {
-    const host = this.state.hostConnection;
-    if (host?.projectId !== projectId || host.state !== "ready" || !host.connected)
-      return false;
-    if (host.carrierMode === "browser_relay_active")
-      return this.api.hasOpenRelayFor(projectId, host.connectionGeneration);
-    if (host.carrierMode) return host.carrierMode !== "detached";
-    const transport = (this.api.currentHostProject() === projectId
-      ? this.api.currentHostTransport() : null) ?? host.effectiveTransport ?? host.transport;
-    return transport !== "relay" || this.api.hasOpenRelayFor(projectId);
-  }
-  private async resumeProject(
-    projectId: string,
-    trigger: HostLifecycleTrigger,
-    restoreSession = true,
-  ) {
-    const previous = this.state.hostConnection;
-    const attempt = ++this.hostAttempt;
-    const cycle = this.lifecycle;
-    const owner = this.state.authSession?.principal?.owner;
-    const revision = this.hostStateRevision;
-    const navigation = this.attaching;
-    const selected = selectedProjectId(this.state);
-    const project = this.state.projects.find((item) => item.id === projectId);
-    const current = () =>
-      attempt === this.hostAttempt && cycle === this.lifecycle &&
-      revision === this.hostStateRevision && navigation === this.attaching &&
-      owner === this.state.authSession?.principal?.owner &&
-      !!this.state.authSession?.authenticated && selected === selectedProjectId(this.state) &&
-      !!this.state.projects.find((item) => item.id === projectId &&
-        item.root === project?.root && item.host_id === project?.host_id && item.workspace_id === project?.workspace_id);
-    if (!owner || !project) return;
-    this.update({
-      agents: [],
-      hostConnection: {
-        ...(previous?.projectId === projectId ? previous : undefined),
-        state: "connecting", projectId, connected: false, catalogReady: false,
-        restoringSession: !!this.state.sessionId && selected === projectId,
-      },
-    });
-    if (this.api.currentHostProject() && this.api.currentHostProject() !== projectId)
-      // Release only this tab's previous relay, never a route observed by GET.
-      void this.api.releaseHostObservation(trigger).catch(() => {});
-    try {
-      const view = await this.api.request<NativeHostState>("project.host_state", { project_id: projectId });
-      if (!current()) return;
-      const snapshot = projectHostSnapshot(view, projectId, project);
-      if (!snapshot.detached) {
-        this.applyHostObservation(projectId, snapshot, previous?.projectId === projectId ? previous : undefined);
-        const appliedRevision = this.hostStateRevision;
-        const applied = () => attempt === this.hostAttempt && cycle === this.lifecycle &&
-          owner === this.state.authSession?.principal?.owner && !!this.state.authSession?.authenticated &&
-          appliedRevision === this.hostStateRevision && selected === selectedProjectId(this.state);
-        await this.finishHostObservation(projectId, applied, restoreSession);
-        return;
-      }
-      // The only automatic attach is a saved-locator resume after a definitive
-      // detached observation. The Server also fences route insertion after GET.
-      if (snapshot.carrier !== "detached" || (previous?.projectId === projectId && previous.observeRoute)) {
-        this.applyHostObservation(projectId, snapshot);
-        return;
-      }
-      const endpoint = hostLocator(this.hostScope(), project);
-      if (!endpoint) {
-        this.applyHostObservation(projectId, snapshot);
-        return;
-      }
-      this.update({ hostConnection: { state: "detached", projectId, endpoint } });
-      try {
-        await this.connectHost(projectId, endpoint, undefined, false, undefined, trigger, restoreSession, true);
-      } catch (error) {
-        if (error instanceof CommandError && error.code === "host_route_observation_changed" &&
-            cycle === this.lifecycle && owner === this.state.authSession?.principal?.owner &&
-            navigation === this.attaching && this.state.hostConnection?.projectId === projectId &&
-            this.state.hostConnection.reason === error.code)
-          await this.refreshHost(false, false, restoreSession);
-        // Failed resumes need explicit recovery. Never retry Pair or a mutation.
-      }
-    } catch (error) {
-      if (current()) this.failHostObservation(projectId, error);
-    }
-  }
-  private draftConversationId: string | null = null;
-  private draftConversationOwner: string | null = null;
-  private browserPreparation: {
-    id: string;
-    flavor: ConversationHostFlavor;
-    attempt: number;
-    cycle: number;
-    owner?: string;
-    promise: Promise<void>;
-  } | null = null;
-  private browserPrepared: {
-    id: string;
-    flavor: ConversationHostFlavor;
-    cycle: number;
-    owner: string;
-  } | null = null;
-  private connectBrowserConversation(id: string, draft = false): Promise<void> {
-    const flavor = draft
-      ? this.draftFlavor()
-      : this.state.sessions.find((session) => session.id === id)?.hostFlavor;
-    if (!flavor) return Promise.reject(Error(t("browserHost.bindingChanged")));
-    const pending = this.browserPreparation;
-    const owner = this.state.authSession?.principal?.owner;
-    if (draft && owner) {
-      if (
-        this.draftConversationOwner &&
-        this.draftConversationOwner !== owner
-      ) {
-        id = crypto.randomUUID();
-        this.draftConversationId = id;
-      }
-      this.draftConversationOwner = owner;
-    }
-    if (
-      pending?.id === id &&
-      pending.flavor === flavor &&
-      pending.attempt === this.hostAttempt &&
-      pending.cycle === this.lifecycle &&
-      pending.owner === owner
-    )
-      return pending.promise;
-    const host = this.state.hostConnection;
-    if (
-      this.browserPrepared?.id === id &&
-      this.browserPrepared.flavor === flavor &&
-      this.browserPrepared.cycle === this.lifecycle &&
-      this.browserPrepared.owner === owner &&
-      host?.conversationId === id &&
-      host.hostFlavor === flavor &&
-      host.state === "ready" &&
-      host.connected &&
-      host.catalogReady &&
-      this.state.agents.length
-    )
-      return Promise.resolve();
-    const promise = this.prepareBrowserConversation(id, draft, flavor);
-    const preparation = {
-      id,
-      flavor,
-      attempt: this.hostAttempt,
-      cycle: this.lifecycle,
-      owner,
-      promise,
-    };
-    this.browserPreparation = preparation;
-    const settled = () => {
-      if (this.browserPreparation === preparation)
-        this.browserPreparation = null;
-    };
-    void promise.then(settled, settled);
-    return promise;
-  }
-  private async prepareBrowserConversation(
-    id: string,
-    draft: boolean,
-    flavor: ConversationHostFlavor,
-  ) {
-    const owner = this.state.authSession?.principal?.owner;
-    if (!owner) throw Error(t("browserHost.authenticationRequired"));
-    const attempt = ++this.hostAttempt;
-    const cycle = this.lifecycle;
-    const current = () =>
-      attempt === this.hostAttempt &&
-      cycle === this.lifecycle &&
-      this.state.authSession?.principal?.owner === owner &&
-      (draft
-        ? this.state.sessionId === null &&
-          this.draftFlavor() === flavor &&
-          this.draftConversationId === id
-        : this.state.sessionId === id &&
-          this.state.sessions.find((session) => session.id === id)
-            ?.hostFlavor === flavor);
-    this.update({
-      hostConnection: {
-        state: "connecting",
-        conversationId: id,
-        hostFlavor: flavor,
-        connected: false,
-      },
-      agents: [],
-    });
-    try {
-      const browser = flavor === "chat_only" && !draft
-        ? { serverOwned: true, participant: false }
-        : await this.api.connectBrowserConversation(id, owner, flavor);
-      if (!current()) return;
-      const catalog = await this.call<{ items: AgentInfo[] }>(
-        "agent.catalog",
-        { conversation_id: id },
-        undefined,
-      );
-      if (!current()) return;
-      if (!catalog.items.length)
-        throw Error(t("browserHost.catalogUnavailable"));
-      this.update({
-        agents: catalog.items,
-        hostConnection: {
-          state: "ready",
-          connected: true,
-          catalogReady: true,
-          serverOwned: browser.serverOwned === true,
-          browserParticipant: browser.participant === true,
-          conversationId: id,
-          hostFlavor: flavor,
-        },
-      });
-      this.applyDraftAgentDefaults();
-      this.browserPrepared = { id, flavor, cycle, owner };
-      if (draft) this.draftConversationId = id;
-    } catch (error) {
-      if (current())
-        this.update({
-          hostConnection: {
-            state: "suspended",
-            connected: false,
-            conversationId: id,
-            hostFlavor: flavor,
-            catalogError: String(error),
-          },
-        });
-      throw error;
-    }
-  }
-  private async loadHostCatalog(projectId: string) {
-    if (selectedProjectId(this.state) !== projectId || !this.hostReadyFor(projectId))
-      return;
-    const navigation = this.attaching;
-    const attempt = this.hostAttempt;
-    const cycle = this.lifecycle;
-    const revision = this.hostStateRevision;
-    const owner = this.state.authSession?.principal?.owner;
-    const host = this.state.hostConnection!;
-    const api = this.api;
-    const ticket = ++this.projectAgentCatalogRead;
-    const currentHost = () =>
-      attempt === this.hostAttempt && cycle === this.lifecycle && revision === this.hostStateRevision &&
-      api === this.api && owner === this.state.authSession?.principal?.owner && !!this.state.authSession?.authenticated &&
-      host.connectionGeneration === this.state.hostConnection?.connectionGeneration &&
-      host.carrierMode === this.state.hostConnection?.carrierMode && this.hostReadyFor(projectId);
-    const current = () => ticket === this.projectAgentCatalogRead && currentHost() &&
-      navigation === this.attaching && projectId === selectedProjectId(this.state);
-    try {
-      const catalog = await this.call<{ items: AgentInfo[] }>(
-        "agent.catalog", { project_id: projectId }, undefined,
-      );
-      if (!current()) return;
-      if (!catalog.items.length)
-        throw Error("当前项目没有可用的 Agent 组件，请检查服务端组件配置");
-      if (catalog.items.some((item) => typeof item.component !== "string" || !item.component))
-        throw Error("服务端组件目录缺少组件标识，请更新服务端后重试加载目录");
-      this.update({
-        agents: catalog.items,
-        hostConnection: { ...this.state.hostConnection!, catalogError: undefined, catalogReady: true },
-      });
-      this.applyDraftAgentDefaults();
-    } catch (error) {
-      if (current())
-        this.update({
-          agents: [],
-          hostConnection: {
-            ...this.state.hostConnection!, catalogReady: false,
-            catalogError: error instanceof Error ? error.message : String(error),
-          },
-        });
-    }
-  }
-  private applyHostObservation(
-    projectId: string,
-    { carrier, generation, descriptor, detached, ...patch }: ReturnType<typeof projectHostSnapshot>,
-    previous?: AppState["hostConnection"],
-  ) {
-    const prior = previous ?? this.state.hostConnection;
-    const { connectionGeneration: oldGeneration } = prior ?? {};
-    const exactLocal = this.api.ownsHostGeneration(projectId, generation);
-    const localTransport = this.api.currentHostProject() === projectId ? this.api.currentHostTransport() : null;
-    const activeRelay = carrier === "browser_relay" && this.api.hasOpenRelayFor(projectId, generation ?? null);
-    const carrierMode = carrier === "browser_relay"
-      ? activeRelay ? "browser_relay_active" : "browser_relay_passive"
-      : carrier;
-    if (carrier && localTransport && (localTransport === "relay" ? !activeRelay : !exactLocal))
-      void this.api.releaseHostObservation("action:refresh_host").catch(() => {});
-    // The historical GET has no carrier proof. Preserve a locally known connection,
-    // but don't borrow readiness from an unidentified peer route.
-    const legacyLocal = !carrier && !!localTransport && (!generation || !oldGeneration || exactLocal);
-    if (!carrier && patch.connected && !legacyLocal) patch.state = "unready";
-    const effectiveTransport = carrier === "browser_relay" ? "relay"
-      : carrier === "server_direct_grpc" ? "grpc"
-      : carrier === "server_direct_outbound" ? "outbound"
-      : legacyLocal ? localTransport ?? undefined : undefined;
-    const changed = prior?.projectId !== projectId || oldGeneration !== generation ||
-      prior?.state !== patch.state || prior?.connected !== patch.connected ||
-      prior?.carrierMode !== carrierMode;
-    if (changed) ++this.hostStateRevision;
-    const projectOnline = <T extends { id: string }>(item: T) => item.id !== projectId ? item : {
-      ...item, host_connected: patch.connected, status: patch.connected ? "online" : "offline",
-    };
-    const pinnedSession = !!this.state.sessionId && selectedProjectId(this.state) === projectId;
-    this.update({
-      ...(changed || patch.state !== "ready" ? { agents: [] } : {}),
-      hostConnection: {
-        ...this.state.hostConnection,
-        ...patch, projectId, carrierMode, connectionGeneration: generation, descriptor,
-        workspace: descriptor?.workspace_root ?? (legacyLocal ? prior?.workspace : undefined),
-        effectiveTransport, observeRoute: !!carrier || !legacyLocal || prior?.observeRoute,
-        localControl: patch.connected && (carrier === "browser_relay" ? activeRelay : exactLocal || legacyLocal),
-        ...(changed || patch.state !== "ready" ? {
-          catalogReady: false, catalogError: undefined,
-          restoringSession: pinnedSession, operations: undefined,
-        } : {
-          // resumeProject cleared the published catalog while validating selection.
-          catalogReady: previous ? false : prior?.catalogReady,
-          catalogError: previous ? undefined : prior?.catalogError,
-        }),
-        recoverAddress: detached && !prior?.endpoint,
-        debugError: undefined,
-      },
-      ...(changed ? {
-        projects: this.state.projects.map(projectOnline),
-        knownProjects: this.state.knownProjects.map(projectOnline),
-      } : {}),
-    });
-  }
-  private failHostObservation(projectId: string, error: unknown) {
-    ++this.hostStateRevision;
-    this.update({ agents: [], hostConnection: {
-      ...this.state.hostConnection, projectId, state: "suspended", connected: false,
-      observeRoute: true, catalogReady: false, catalogError: undefined, localControl: false,
-      restoringSession: !!this.state.sessionId && selectedProjectId(this.state) === projectId,
-      reason: "host_observation_failed", cause: undefined,
-      debugError: error instanceof Error ? error.message : String(error),
-    } });
-  }
-  private async finishHostObservation(projectId: string, current: () => boolean, restore: boolean, retryCatalog = false) {
-    if (!current() || !this.hostReadyFor(projectId)) return;
-    const host = this.state.hostConnection!;
-    if (!host.catalogReady && (!host.catalogError || retryCatalog)) await this.loadHostCatalog(projectId);
-    if (!current() || !this.hostReadyFor(projectId) || !this.state.hostConnection?.catalogReady ||
-        !restore || !this.state.hostConnection.restoringSession || this.hostAttachment) return;
-    const attachment = { attempt: this.hostAttempt, projectId };
-    this.hostAttachment = attachment;
-    try {
-      if (await this.restoreHostSession(projectId, current) && current())
-        this.update({ hostConnection: { ...this.state.hostConnection!, restoringSession: false } });
-    } finally {
-      if (this.hostAttachment === attachment) {
-        this.hostAttachment = null;
-        this.flushProjectHostWatch();
-      }
-    }
-  }
-  private localHostControl(projectId: string) {
-    const host = this.state.hostConnection;
-    return host?.connectionGeneration
-      ? (host.effectiveTransport === "relay"
-          ? this.api.hasOpenRelayFor(projectId, host.connectionGeneration)
-          : this.api.ownsHostGeneration(projectId, host.connectionGeneration))
-      : !host?.carrierMode;
-  }
-  private syncProjectHostWatch() {
-    const projectId = selectedProjectId(this.state);
-    const owner = this.state.authSession?.principal?.owner;
-    const previous = this.projectHostWatch;
-    if (!projectId || !owner || this.state.connection !== "ws" ||
-        !this.state.authSession?.authenticated || !this.supports("project.host_watch")) {
-      this.projectHostWatch = undefined;
-      this.api.stopProjectHostWatch();
-      return;
-    }
-    if (previous?.projectId === projectId && previous.owner === owner && previous.cycle === this.lifecycle) return;
-    this.beginProjectHostWatch({ projectId, owner, cycle: this.lifecycle, retry: 0 });
-  }
-
-  private beginProjectHostWatch(watch: NonNullable<AppStore["projectHostWatch"]>) {
-    this.projectHostWatch = watch;
-    this.api.watchProjectHost(watch.projectId, (summary) => {
-      const current = () => this.projectHostWatch === watch && watch.cycle === this.lifecycle &&
-        watch.owner === this.state.authSession?.principal?.owner &&
-        watch.projectId === selectedProjectId(this.state) && this.state.connection === "ws";
-      if (!current()) return;
-      watch.pending = summary ?? null;
-      if (summary) watch.retry = 0;
-      this.flushProjectHostWatch();
-      if (!summary && watch.retry === 0) setTimeout(() => {
-        if (current()) this.beginProjectHostWatch({ ...watch, retry: 1, pending: undefined });
-      }, 500);
-    });
-  }
-
-  private flushProjectHostWatch() {
-    const watch = this.projectHostWatch;
-    const host = this.state.hostConnection;
-    const current = () => !!watch && this.projectHostWatch === watch && watch.cycle === this.lifecycle &&
-      watch.owner === this.state.authSession?.principal?.owner &&
-      watch.projectId === selectedProjectId(this.state) && this.state.connection === "ws";
-    if (!watch || watch.pending === undefined || !current() || !host ||
-        host.projectId !== watch.projectId || host.state === "connecting" || this.hostAttachment ||
-        this.state.sessionAttachingId) return;
-    const summary = watch.pending;
-    watch.pending = undefined;
-    if (!summary) {
-      this.failHostObservation(watch.projectId, Error("Project Host observation unavailable"));
-      return;
-    }
-    // A deferred event from before a successful attach must not roll back its exact generation.
-    const known = host.connectionGeneration;
-    const observed = summary.connection_generation;
-    if (known && ((!observed && summary.carrier_mode === "detached") ||
-        (observed && /^\d+$/.test(known) && /^\d+$/.test(observed) && BigInt(observed) < BigInt(known)))) return;
-    const project = this.state.projects.find((item) => item.id === watch.projectId);
-    let snapshot: ReturnType<typeof projectHostSnapshot>;
-    try {
-      snapshot = projectHostSnapshot(summary, watch.projectId, project);
-    } catch (error) {
-      this.failHostObservation(watch.projectId, error);
-      return;
-    }
-    ++this.hostRefresh;
-    this.applyHostObservation(watch.projectId, snapshot);
-    const revision = this.hostStateRevision;
-    void this.finishHostObservation(watch.projectId, () => current() && revision === this.hostStateRevision, true);
-  }
-
-  private async observeHostChange(force = false, invalidated = false) {
-    if (this.supports("project.host_watch")) return;
-    const host = this.state.hostConnection;
-    const canObserve = () => !this.hostAttachment && !this.state.sessionAttachingId &&
-      document.visibilityState !== "hidden" && this.state.connection === "ws";
-    if (!canObserve() || !host?.projectId || (!host.observeRoute && !force) || host.state === "connecting" ||
-        selectedProjectId(this.state) !== host.projectId) return;
-    const run = this.hostObservation;
-    const sameScope = (observation: NonNullable<typeof run>) =>
-      observation.projectId === selectedProjectId(this.state) &&
-      observation.attempt === this.hostAttempt &&
-      observation.cycle === this.lifecycle &&
-      observation.navigation === this.attaching &&
-      observation.owner === this.state.authSession?.principal?.owner;
-    if (run && sameScope(run)) {
-      if (invalidated) run.dirty = true;
-      return;
-    }
-    const observation = {
-      projectId: host.projectId, attempt: this.hostAttempt,
-      cycle: this.lifecycle, navigation: this.attaching,
-      owner: this.state.authSession?.principal?.owner, dirty: false,
-    };
-    this.hostObservation = observation;
-    try {
-      await this.refreshHost(false, false);
-      if (observation.dirty && this.hostObservation === observation &&
-          sameScope(observation) && canObserve()) {
-        // At most one follow-up for invalidations received during this read.
-        // A later event/compatibility tick owns any subsequent observation.
-        await this.refreshHost(false, false);
-      }
-    } finally {
-      if (this.hostObservation === observation) this.hostObservation = undefined;
-    }
-  }
-  private async refreshHost(reconcile = false, debug = true, restore = true) {
-    const host = this.state.hostConnection;
-    const projectId = host?.projectId;
-    if (!projectId || !this.state.authSession?.authenticated || host.state === "connecting" ||
-        (reconcile && (host.localControl === false || !this.localHostControl(projectId)))) return;
-    const ticket = ++this.hostRefresh;
-    let revision = this.hostStateRevision;
-    const attempt = this.hostAttempt;
-    const cycle = this.lifecycle;
-    const owner = this.state.authSession?.principal?.owner;
-    const selected = selectedProjectId(this.state);
-    const sessionId = this.state.sessionId;
-    const current = () =>
-      ticket === this.hostRefresh && revision === this.hostStateRevision && attempt === this.hostAttempt &&
-      cycle === this.lifecycle && owner === this.state.authSession?.principal?.owner &&
-      !!this.state.authSession?.authenticated && selected === selectedProjectId(this.state) &&
-      sessionId === this.state.sessionId && this.state.hostConnection?.projectId === projectId;
-    try {
-      const view = await this.api.request<NativeHostState>(
-        reconcile ? "project.host_reconcile" : "project.host_state",
-        { project_id: projectId, ...(reconcile && host.connectionGeneration ? { connection_generation: host.connectionGeneration } : {}) },
-      );
-      if (!current()) return;
-      const snapshot = projectHostSnapshot(view, projectId, this.state.projects.find((item) => item.id === projectId));
-      this.applyHostObservation(projectId, snapshot);
-      revision = this.hostStateRevision;
-      await this.finishHostObservation(projectId, current, restore, debug);
-      if (!current() || !debug) return;
-      try {
-        const records = await this.api.request<{ connection_generation?: string | null; operations: NonNullable<AppState["hostConnection"]>["operations"] }>(
-          "project.operations", { project_id: projectId, limit: 100 },
-        );
-        if (current() && (records.connection_generation === undefined || records.connection_generation === snapshot.generation))
-          this.update({ hostConnection: { ...this.state.hostConnection!, operations: records.operations } });
-      } catch (error) {
-        if (current()) this.update({ hostConnection: { ...this.state.hostConnection!, debugError: String(error) } });
-      }
-    } catch (error) {
-      if (current()) this.failHostObservation(projectId, error);
-    }
-  }
-  private async connectHost(
-    projectId: string,
-    requestedEndpoint?: string,
-    pairingToken?: string,
-    allowLegacyBinding = false,
-    transport?: "relay" | "grpc",
-    trigger: HostLifecycleTrigger = "action:connect_host",
-    restoreSession = true,
-    automatic = false,
-  ): Promise<any> {
-    const project = this.state.projects.find((p) => p.id === projectId);
-    if (!project) throw Error("请选择已授权项目");
-    const scope = this.hostScope();
-    if (!scope) throw Error("请先登录");
-    const endpoint = requestedEndpoint?.trim() || hostLocator(scope, project);
-    if (!endpoint) {
-      this.update({
-        hostConnection: { state: "detached", projectId, recoverAddress: true },
-      });
-      throw Error("此浏览器尚未保存该 Host 地址，请设置连接地址");
-    }
-    const carrier = hostCarrier(endpoint);
-    if (!carrier)
-      throw new CommandError("invalid_request", t("hostDlg.badAddress"));
-    if (transport && transport !== carrier)
-      throw new CommandError("invalid_request", t("hostDlg.carrierMismatch"));
-    const attempt = ++this.hostAttempt;
-    const cycle = this.lifecycle;
-    const navigation = this.attaching;
-    const selected = selectedProjectId(this.state);
-    const directory = project.root || ".";
-    const savedLocator = hostLocator(scope, project);
-    let verified = false;
-    const current = () => {
-      const latest = this.state.projects.find((item) => item.id === projectId);
-      return attempt === this.hostAttempt && cycle === this.lifecycle &&
-        (!automatic || verified || (navigation === this.attaching && selected === selectedProjectId(this.state))) &&
-        scope === this.hostScope() && !!this.state.authSession?.authenticated &&
-        !!latest && (verified || ((latest.root || ".") === directory &&
-          hostLocator(scope, latest) === savedLocator));
-    };
-    const candidate = await prepareHostCandidate(scope, projectId, endpoint, directory);
-    if (!current()) return;
-    if (
-      this.state.sessionId &&
-      this.state.sessions.find((s) => s.id === this.state.sessionId)
-        ?.projectID !== projectId
-    ) {
-      const popup = this.state.popup;
-      this.newChat(false);
-      this.update({ popup });
-    }
-    const blocked = automatic ? quarantinedHost(candidate) : undefined;
-    if (blocked) {
-      this.update({
-        agents: [],
-        hostConnection: {
-          state: "suspended", projectId, endpoint, transport: carrier,
-          connected: false, reason: blocked.code,
-          cause: { code: blocked.code, message: t(`host.reason.${blocked.reason ?? blocked.code}`) },
-        },
-      });
-      return;
-    }
-    this.update({
-      agents: [],
-      hostConnection: {
-        state: "connecting",
-        projectId,
-        endpoint,
-        transport: carrier,
-        connected: false,
-        restoringSession: !!this.state.sessionId,
-      },
-    });
-    const attachment = { attempt, projectId };
-    this.hostAttachment = attachment;
-    try {
-      let descriptor;
-      let relayState = "connecting";
-      let reusedRoute = false;
-      try {
-        descriptor = await this.api.connectHost(
-          projectId,
-          endpoint,
-          pairingToken?.trim() || undefined,
-          (state, reason, details) => {
-            if (!current()) return;
-            ++this.hostStateRevision;
-            const patch = details?.readiness
-              ? hostStatePatch({
-                  ...details,
-                  connected: details.readiness.connected,
-                  ready: details.readiness.ready,
-                })
-              : {
-                  state,
-                  connected: state === "ready" || state === "reconciling",
-                  readiness: undefined,
-                  reason: details?.code ?? reason,
-                  cause:
-                    details?.reconciliation_error ??
-                    (details?.message
-                      ? {
-                          code: details.code ?? reason ?? "connection_failed",
-                          message: details.message,
-                        }
-                      : state === "ready"
-                        ? null
-                        : this.state.hostConnection?.cause),
-                };
-            if (details?.message && !patch.cause) {
-              patch.cause = {
-                code: details.code ?? reason ?? "connection_failed",
-                message: details.message,
-              };
-              patch.reason = patch.cause.code;
-            }
-            relayState = patch.state;
-            reusedRoute = details?.observed_existing === true;
-            const terminalCode = patch.cause?.code;
-            if (hostTerminalCode(terminalCode))
-              quarantineHost(candidate, terminalCode);
-            this.update({
-              hostConnection: {
-                ...this.state.hostConnection,
-                projectId,
-                endpoint,
-                ...patch,
-                connectionGeneration: details?.connection_generation ??
-                  details?.readiness?.connection_generation ?? this.state.hostConnection?.connectionGeneration,
-                catalogReady: patch.state === "ready" && this.state.hostConnection?.catalogReady,
-                effectiveTransport:
-                  state === "ready" || state === "reconciling"
-                    ? (this.api.currentHostTransport() ?? undefined)
-                    : undefined,
-                debugError: undefined,
-              },
-            });
-          },
-          {
-            directory: project.root || ".",
-            expectedHostId: project.host_id || undefined,
-            expectedWorkspaceId: project.workspace_id || undefined,
-            allowLegacyBinding,
-            onlyIfUnattached: automatic,
-            trigger,
-          },
-        );
-        if (!current()) return;
-        if (
-          (project.host_id && descriptor.host_id !== project.host_id) ||
-          (project.workspace_id &&
-            descriptor.workspace_id !== project.workspace_id)
-        )
-          throw new CommandError(
-            "binding_mismatch",
-            "桥接身份与项目固定的 Host/Workspace 不一致",
-          );
-      } catch (error) {
-        let failure = error;
-        const duplicate = error as {
-          code?: string;
-          details?: {
-            existing_project_id?: string;
-            descriptor?: {
-              host_id: string;
-              workspace_id: string;
-              workspace_root: string;
-            };
-            pairing_token_consumed?: boolean;
-          };
-        };
-        const existingId = duplicate.details?.existing_project_id;
-        if (duplicate.code === "existing_project" && existingId && current()) {
-          try {
-            const projects = await this.call<{ items: NativeProject[] }>(
-              "project.list",
-              {},
-              undefined,
-            );
-            if (!current()) return;
-            const canonical = projects.items.find((p) => p.id === existingId);
-            const verified = duplicate.details?.descriptor;
-            if (
-              !canonical ||
-              !verified ||
-              canonical.host_id !== verified.host_id ||
-              canonical.workspace_id !== verified.workspace_id ||
-              canonical.root !== verified.workspace_root
-            )
-              throw new CommandError(
-                "binding_mismatch",
-                "服务端项目绑定与当前用户可见的项目目录不一致，请刷新项目列表",
-              );
-            this.update({
-              projects: projects.items,
-              knownProjects: projects.items.map((p) => ({
-                ...p,
-                path: p.root,
-              })),
-              draftWorkspace: {
-                kind: "remote",
-                projectId: canonical.id,
-                path: canonical.root,
-                label: canonical.name,
-              },
-            });
-            // Only a proven unconsumed bootstrap token may be sent to its canonical scope.
-            return this.connectHost(
-              existingId,
-              endpoint,
-              duplicate.details?.pairing_token_consumed === false
-                ? pairingToken
-                : undefined,
-              false,
-              transport,
-              trigger,
-              restoreSession,
-              automatic,
-            );
-          } catch (verificationError) {
-            failure = verificationError;
-          }
-        }
-        if (current()) {
-          if (failure instanceof CommandError && hostTerminalCode(failure.code))
-            quarantineHost(candidate, failure.code, failure.details?.reason);
-          // Api owns generation-scoped relay cleanup. Observation failures must
-          // not disconnect a healthy server-owned gRPC route.
-          if (current())
-            this.update({
-              hostConnection: {
-                ...this.state.hostConnection,
-                state: "suspended",
-                connected: false,
-                cause: {
-                  code:
-                    (failure as { code?: string }).code ?? "connection_failed",
-                  message:
-                    failure instanceof Error
-                      ? failure.message
-                      : String(failure),
-                },
-                reason:
-                  (failure as { code?: string }).code ?? "connection_failed",
-                recoverAddress:
-                  !!requestedEndpoint ||
-                  [
-                    "disconnected",
-                    "connection_failed",
-                    "connection_timeout",
-                    "timed_out",
-                    "outcome_unknown",
-                  ].includes(duplicate.code ?? "connection_failed"),
-              },
-            });
-        }
-        throw failure;
-      }
-      if (!descriptor || !current()) return;
-      verified = true;
-      if (!hostTerminalCode(this.state.hostConnection?.cause?.code))
-        clearHostQuarantine(candidate);
-      rememberHost(scope, descriptor.host_id, projectId, endpoint);
-      const ready = relayState === "ready";
-      const effective = this.api.currentHostTransport();
-      const generation = this.state.hostConnection?.connectionGeneration;
-      const carrierMode = effective === "relay" ? "browser_relay_active"
-        : effective === "grpc" ? "server_direct_grpc"
-        : effective === "outbound" ? "server_direct_outbound" : undefined;
-      const draftProjectChanged = this.state.draftWorkspace.projectId !== projectId;
-      this.update({
-        draftWorkspace: {
-          kind: "remote",
-          projectId,
-          path: descriptor.workspace_root,
-          label: project.name,
-        },
-        hostConnection: {
-          ...this.state.hostConnection,
-          state: ready
-            ? "ready"
-            : relayState === "reconciling"
-              ? "reconciling"
-              : "unready",
-          connected: true,
-          projectId,
-          endpoint,
-          effectiveTransport: effective ?? undefined,
-          carrierMode: generation ? carrierMode : undefined,
-          observeRoute: !!generation,
-          localControl: !reusedRoute || this.api.ownsHostGeneration(projectId, generation),
-          workspace: descriptor.workspace_root,
-          recoverAddress: false,
-        },
-        projects: this.state.projects.map((p) =>
-          p.id === projectId
-            ? {
-                ...p,
-                host_id: descriptor.host_id,
-                workspace_id: descriptor.workspace_id,
-                root: descriptor.workspace_root,
-                host_connected: true,
-                status: "online",
-              }
-            : p,
-        ),
-        knownProjects: this.state.knownProjects.map((p) =>
-          p.id === projectId
-            ? {
-                ...p,
-                path: descriptor.workspace_root,
-                host_connected: true,
-                status: "online",
-              }
-            : p,
-        ),
-      });
-      // A newly connected Project has its own inherited Agent/model scope.
-      // Resolve it before catalog readiness enables first send; explicit draft
-      // choices remain authoritative in refreshDraftDefaults.
-      if (draftProjectChanged) {
-        await this.refreshDraftDefaults();
-        if (!current()) return descriptor;
-      }
-      if (ready) {
-        this.update({
-          hostConnection: {
-            ...this.state.hostConnection,
-            state: "ready",
-            reason: "loading_catalog",
-          },
-        });
-        await this.loadHostCatalog(projectId);
-        if (!current() || !this.hostReadyFor(projectId) || !this.state.hostConnection?.catalogReady)
-          return descriptor;
-        this.update({
-          hostConnection: {
-            ...this.state.hostConnection,
-            state: "ready",
-            reason: undefined,
-          },
-        });
-        if (
-          restoreSession &&
-          !(await this.restoreHostSession(projectId, current))
-        )
-          return;
-      }
-      if (
-        restoreSession &&
-        ready &&
-        current() &&
-        this.state.hostConnection?.projectId === projectId
-      )
-        this.update({
-          hostConnection: {
-            ...this.state.hostConnection,
-            restoringSession: false,
-          },
-        });
-      return descriptor;
-    } finally {
-      if (this.hostAttachment === attachment) {
-        this.hostAttachment = null;
-        this.flushProjectHostWatch();
-      }
-    }
-  }
-  private async openHostSession(
-    projectId: string,
-    sessionId: string,
-    current: () => boolean,
-  ): Promise<NativeSnapshot | null> {
-    try {
-      return await this.api.request<NativeSnapshot>(
-        "session.open",
-        {},
-        sessionId,
-      );
-    } catch (error) {
-      if (!(error instanceof CommandError) || error.code !== "host_detached")
-        throw error;
-      // Replaced routes may leave one pending suspension. Only fresh readiness
-      // authorizes one activation retry; this never retries a user mutation.
-      if (!current()) return null;
-      const route = await this.api.request<NativeHostState>(
-        "project.host_state",
-        { project_id: projectId },
-        undefined,
-      );
-      if (!current()) return null;
-      const snapshot = projectHostSnapshot(route, projectId, this.state.projects.find((item) => item.id === projectId));
-      const known = this.state.hostConnection?.connectionGeneration;
-      if (snapshot.state !== "ready" || (known && snapshot.generation !== known)) {
-        this.applyHostObservation(projectId, snapshot);
-        throw error;
-      }
-      return await this.call<NativeSnapshot>("session.open", {}, sessionId);
-    }
-  }
-  private async restoreHostSession(
-    projectId: string,
-    current: () => boolean,
-  ): Promise<boolean> {
-    const sessionId = this.state.sessionId;
-    const navigation = this.attaching;
-    const selected = () =>
-      current() &&
-      this.state.sessionId === sessionId &&
-      this.attaching === navigation;
-    if (
-      !sessionId ||
-      this.state.sessions.find((s) => s.id === sessionId)?.projectID !==
-        projectId
-    )
-      return current();
-    try {
-      await this.openHostSession(projectId, sessionId, selected);
-      if (!selected()) return false;
-      await this.attach(sessionId, true, false, false, false);
-      return current() && this.state.sessionId === sessionId;
-    } catch (error) {
-      if (
-        selected() &&
-        error instanceof CommandError &&
-        error.code === "workspace_conflict"
-      ) {
-        // The pinned Host is live; only Session admission is refused. Preserve
-        // its existing inspect/reconcile workflow and observable history.
-        this.toast(error.message);
-        return true;
-      }
-      if (selected()) {
-        this.update({
-          hostConnection: {
-            ...this.state.hostConnection!,
-            restoringSession: true,
-            reason: (error as { code?: string }).code ?? "connection_failed",
-            cause: {
-              code: (error as { code?: string }).code ?? "connection_failed",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          },
-        });
-        this.toast(error instanceof Error ? error.message : String(error));
-      }
-      return false;
-    }
-  }
-  private async loadChildren(append = false) {
-    const parent = this.state.sessionId;
-    if (!parent || !this.supports("session.children")) return;
-    const ticket = ++this.childrenRead;
-    const cycle = this.lifecycle;
-    const cursor = append ? this.state.childList?.next_cursor : undefined;
-    if (append && !cursor) return;
-    this.update({ childListLoading: true, childListError: null });
-    try {
-      const result = await this.api.request<NativeChildren>(
-        "session.children",
-        { limit: 100, cursor },
-        parent,
-      );
-      if (
-        ticket !== this.childrenRead ||
-        cycle !== this.lifecycle ||
-        parent !== this.state.sessionId
-      )
-        return;
-      if (result.parent_session_id !== parent)
-        throw Error("子代理列表身份不匹配");
-      const children = append
-        ? [...(this.state.childList?.children ?? []), ...result.children]
-        : result.children;
-      this.update({
-        childList: {
-          ...result,
-          children: [
-            ...new Map(children.map((child) => [child.id, child])).values(),
-          ],
-        },
-      });
-    } catch (error) {
-      if (
-        ticket === this.childrenRead &&
-        cycle === this.lifecycle &&
-        parent === this.state.sessionId
-      )
-        this.update({
-          childListError:
-            error instanceof Error ? error.message : String(error),
-        });
-    } finally {
-      if (ticket === this.childrenRead && parent === this.state.sessionId)
-        this.update({ childListLoading: false });
-    }
-  }
-  private async loadChild(child: string, append = false, enter = false) {
-    const parent = this.state.sessionId;
-    if (!parent || !child) throw Error("缺少父会话或子代理身份");
-    if (append && this.state.popup.type !== "subagentDetail") return;
-    const ticket = ++this.childRead;
-    const cycle = this.lifecycle;
-    const prior =
-      this.state.popup.type === "subagentDetail" &&
-      this.state.popup.parentId === parent &&
-      this.state.popup.childId === child
-        ? (this.state.popup.detail as NativeChildDetail | undefined)
-        : undefined;
-    if (append && prior?.next_cursor == null) return;
-    this.update({
-      popup: {
-        type: "subagentDetail",
-        parentId: parent,
-        childId: child,
-        detail: prior,
-        loading: true,
-        error: null,
-      },
-    });
-    try {
-      let detail = await this.api.request<NativeChildDetail>(
-        "session.child",
-        {
-          child_id: child,
-          limit: 100,
-          before_cursor: append ? prior?.next_cursor : undefined,
-          ...(append && prior?.history_view && prior.messages[0]
-            ? {
-                lineage: prior.history_view.lineage,
-                before_message_id: prior.messages[0].id,
-              }
-            : {}),
-        },
-        parent,
-      );
-      if (
-        ticket !== this.childRead ||
-        cycle !== this.lifecycle ||
-        parent !== this.state.sessionId ||
-        this.state.popup.type !== "subagentDetail" ||
-        this.state.popup.childId !== child
-      )
-        return;
-      if (detail.parent_session_id !== parent || detail.id !== child)
-        throw Error("子代理详情身份不匹配");
-      if (enter && detail.interaction === "persistent") {
-        if (!this.state.authSession?.authenticated || this.state.authRequired || this.state.connection !== "ws")
-          throw new CommandError("child_entry_unavailable", t("childInput.disconnected"));
-        detail = await this.api.enterChild({ parentId: parent, childId: child }, new AbortController().signal);
-        if (ticket !== this.childRead || cycle !== this.lifecycle || parent !== this.state.sessionId || this.state.popup.type !== "subagentDetail" || this.state.popup.childId !== child)
-          return;
-      }
-      if (prior && append) {
-        const merged = mergeHistoryPage(
-          { ...prior, session: { id: child } },
-          {
-            items: detail.messages,
-            history_view: detail.history_view,
-            truncated: detail.messages_truncated === true,
-            next_cursor: detail.next_cursor,
-          },
-        );
-        if (!merged) throw Error(t("conversation.historyChanged"));
-        detail.messages = merged.messages;
-        detail.history_view = merged.history_view;
-        detail.messages_truncated = merged.messages_truncated === true;
-        detail.next_cursor = merged.next_cursor ?? null;
-      } else if (prior) {
-        const retained = retainLoadedMessages(
-          { ...detail, session: { id: child }, history_gap: false },
-          { ...prior, session: { id: child } },
-        );
-        if (retained.history_gap) throw Error(t("conversation.historyGap"));
-        detail.messages = retained.messages;
-        detail.history_view = retained.history_view;
-        detail.messages_truncated = retained.messages_truncated === true;
-        detail.next_cursor = retained.next_cursor ?? null;
-      }
-      this.update({ popup: { ...this.state.popup, detail, loading: false } });
-      if (detail.display) void this.hydrateChildDisplay(detail, ticket, cycle);
-    } catch (error) {
-      if (
-        ticket === this.childRead &&
-        cycle === this.lifecycle &&
-        parent === this.state.sessionId &&
-        this.state.popup.type === "subagentDetail"
-      )
-        this.update({
-          popup: {
-            ...this.state.popup,
-            loading: false,
-            entryUnknown: enter && error instanceof CommandError && error.outcomeUnknown,
-            error: error instanceof CommandError ? `${error.code}: ${error.message}` : error instanceof Error ? error.message : String(error),
-          },
-        });
     }
   }
   /** Start (or restart) the owner-level list watch; false when unavailable. */
@@ -2795,6 +1608,7 @@ export class AppStore {
       return;
     }
     if (data.op === "remove") {
+      this.imageFallbacks.clearSession(data.session_id);
       this.unavailableSessions.delete(data.session_id);
       if (!this.state.sessions.some((s) => s.id === data.session_id)) return;
       this.update({
@@ -2806,7 +1620,7 @@ export class AppStore {
     this.unavailableSessions.delete(data.session.id);
     const existing = this.state.sessions.find((s) => s.id === data.session.id);
     // A list item never moves backwards; equal revisions carry status changes.
-    if (existing && existing.revision > data.session.revision) return;
+    if (existing?.revision != null && existing.revision > data.session.revision) return;
     this.upsert(this.preserveSelectedModeFromList(data.session));
     this.update({ sessions: [...this.state.sessions] });
   }
@@ -2832,15 +1646,23 @@ export class AppStore {
   private loadedSubscriptions = new WeakSet<NativeSubscription>();
   private historyGaps = new WeakSet<NativeSubscription>();
   private historyTargets = new WeakMap<NativeSubscription, NativeSnapshot>();
+  // Upserts refer to the socket's latest page, even while the visible history
+  // is holding an older verified prefix and waiting for an adjacent read.
+  private socketWindows = new WeakMap<NativeSubscription, NativeSnapshot>();
+  private historyResetPending = new WeakSet<NativeSubscription>();
   private async recoverHistoryGap(
     current: NativeSubscription,
     target: NativeSnapshot,
   ) {
     if (this.historyGaps.has(current)) return;
     this.historyGaps.add(current);
+    const resetRevision = this.state.transcript.historyResetRevision;
+    const active = () => current === this.subscription &&
+      this.receiveSuspended !== current && !this.historyResetPending.has(current) &&
+      this.state.transcript.historyResetRevision === resetRevision;
     try {
       while (
-        current === this.subscription &&
+        active() &&
         current.snapshot.history_gap &&
         sameSelectedHistory(current.snapshot, target)
       ) {
@@ -2857,7 +1679,7 @@ export class AppStore {
           previous.session.id,
         );
         if (
-          current !== this.subscription ||
+          !active() ||
           !page.items.length ||
           !page.history_view ||
           !sameSelectedHistory(previous, current.snapshot) ||
@@ -2883,7 +1705,7 @@ export class AppStore {
         this.snapshot(retainLoadedMessages(targetView, joined), joined, latest);
       }
     } catch (error) {
-      if (current === this.subscription)
+      if (active())
         reportDiagnostic(
           "store",
           "recoverHistoryGap",
@@ -2897,9 +1719,11 @@ export class AppStore {
       const latest = this.historyTargets.get(current);
       if (
         current === this.subscription &&
+        this.receiveSuspended !== current &&
+        !this.historyResetPending.has(current) &&
         current.snapshot.history_gap &&
         latest &&
-        !sameSelectedHistory(target, latest)
+        (!active() || !sameSelectedHistory(target, latest))
       )
         void this.recoverHistoryGap(current, latest);
     }
@@ -2911,14 +1735,16 @@ export class AppStore {
     canonicalUnchanged = false,
   ) {
     snapshot = retainLoadedMessages(snapshot, previous);
-    if (
+    const display = this.displayRead;
+    if (display && display.lineage === snapshot.history_view?.lineage &&
+      display.subscription.snapshot.session.id === snapshot.session.id && display.evidence.size) {
+      snapshot = { ...snapshot, messages: snapshot.messages.map((message) => mergeDisplayMessage(message, display.evidence.get(message.id))) };
+    }
+    const staleProjection =
       snapshot.session.id === this.state.sessionId &&
       snapshot.session.revision <
         (this.state.sessions.find((item) => item.id === snapshot.session.id)
-          ?.revision ?? 0)
-    )
-      return;
-    this.upsert(snapshot.session);
+          ?.revision ?? 0);
     if (this.subscription?.snapshot.session.id === snapshot.session.id) {
       const outstanding = this.historyTargets.get(this.subscription);
       const latest =
@@ -2940,41 +1766,68 @@ export class AppStore {
           history_gap:
             snapshot.history_view!.end_cursor < latest.history_view!.end_cursor,
         };
+      // The selected stream needs these rows for its next upsert even when
+      // the separate session list has already seen a newer metadata revision.
       this.subscription.snapshot = snapshot;
       // Metadata carries no new range evidence and cannot retry a failed read.
       if (snapshot.history_gap && !canonicalUnchanged)
         void this.recoverHistoryGap(this.subscription, latest);
     }
+    if (staleProjection) {
+      for (const receipt of snapshot.operations)
+        this.inboxTurn.reconcileSubmission(receipt);
+      return;
+    }
+    this.upsert(snapshot.session);
+    const selectedDisplay = display?.lineage === snapshot.history_view?.lineage &&
+      display?.subscription.snapshot.session.id === snapshot.session.id ? display : null;
+    const presentation = selectedDisplay?.failedEvidence.size ? {
+      ...snapshot,
+      operations: snapshot.operations.map((operation) => {
+        const content = selectedDisplay.failedEvidence.get(operation.id);
+        const result = operation.result as { partial_output?: NativePartialOutput } | null;
+        return content && result?.partial_output?.display_ref ? {
+          ...operation, result: { ...result, partial_output: { ...result.partial_output, ...content } },
+        } : operation;
+      }),
+    } : snapshot;
+    const nextTranscript = {
+      ...applySnapshot(
+        presentation,
+        this.state.transcript,
+        this.api.base,
+        canonicalUnchanged,
+      ),
+      ...(snapshot.display
+        ? { displayCoverage: snapshot.display.coverage }
+        : {}),
+      pendingPermission: this.permissions.projection(),
+      interrupting:
+        this.interruptFence?.sessionId === snapshot.session.id &&
+        snapshot.session.status === "running",
+    };
+    this.imageFallbacks.applyToTranscript(
+      this.currentMemoryScope(),
+      snapshot.session.id,
+      nextTranscript,
+    );
     this.update({
-      transcript: {
-        ...applySnapshot(
-          snapshot,
-          this.state.transcript,
-          this.api.base,
-          canonicalUnchanged,
-        ),
-        ...(snapshot.display
-          ? { displayCoverage: snapshot.display.coverage }
-          : {}),
-        pendingPermission: this.permissionProjection(),
-        interrupting:
-          this.interruptFence?.sessionId === snapshot.session.id &&
-          snapshot.session.status === "running",
-      },
+      transcript: nextTranscript,
       policy: snapshot.permission,
       history: snapshot.history,
       historyAvailable: snapshot.history_available ?? null,
+      travelFailure: snapshot.travel_failure ?? null,
       retryOperationId: snapshot.session.retry_ready
         ? (snapshot.session.retry_operation_id ?? null)
         : null,
-      inboxPending: this.inboxRequests.has(snapshot.session.id),
-      retryPending: this.retryRequests.has(snapshot.session.id),
+      inboxPending: this.inboxTurn.hasInboxRequest(snapshot.session.id),
+      retryPending: this.inboxTurn.hasRetryRequest(snapshot.session.id),
       agentInitRetryRequired:
         snapshot.session.agent_init_retry_required === true,
       autoCompactionRetryAvailable:
         snapshot.session.auto_compaction_retry_available === true,
-      sessionRecoveryUnknown: this.recoveryRequests.has(snapshot.session.id),
-      sessionRecoveryPending: this.recoveryActive.has(snapshot.session.id),
+      sessionRecoveryUnknown: this.compaction.hasRecoveryRequest(snapshot.session.id),
+      sessionRecoveryPending: this.compaction.isRecoveryActive(snapshot.session.id),
       sessions: [...this.state.sessions],
       draftMode: snapshot.session.mode ?? "",
       draftAgent: snapshot.session.agent ?? "",
@@ -2993,6 +1846,16 @@ export class AppStore {
         snapshot.client_tools as ClientCatalog | undefined
       )?.selected_invocation_ids,
     });
+    if (!canonicalUnchanged && this.subscription && target.display?.high_water) {
+      this.requestDisplay(this.subscription, target.messages);
+    }
+    if (this.subscription) {
+      const failures = snapshot.operations.filter((operation) =>
+        ["failed", "cancelled"].includes(operation.status) &&
+        (operation.result as { partial_output?: NativePartialOutput } | null)?.partial_output?.display_ref,
+      );
+      if (failures.length) this.requestDisplay(this.subscription, [], false, null, failures.map((operation) => operation.id));
+    }
     if (snapshot.executions_omitted === true)
       void this.refreshExecutionHistory(snapshot.session.id);
     if (
@@ -3001,33 +1864,13 @@ export class AppStore {
     )
       this.releaseInterrupt();
     if (snapshot.client_tools && this.clientTools.binding) {
-      const incoming = snapshot.client_tools as ClientBinding;
-      const records = new Map(
-        this.clientTools.binding.calls.map((call) => [
-          call.invocation_id,
-          call,
-        ]),
-      );
-      for (const call of incoming.calls) {
-        const prior = records.get(call.invocation_id);
-        if (
-          prior &&
-          !["pending", "paused"].includes(prior.status) &&
-          ["pending", "paused"].includes(call.status)
-        )
-          continue;
-        records.set(call.invocation_id, call);
-      }
-      this.clientTools.binding.calls = [...records.values()];
-      this.clientTools.binding.calls_truncated =
-        !!incoming.calls_truncated &&
-        records.size < (incoming.total_calls ?? Infinity);
+      this.clientTools.reconcileSnapshot(snapshot.client_tools as ClientBinding);
     }
     this.projectClientTools();
-    this.syncCompact(snapshot);
+    this.compaction.syncCompact(snapshot);
     for (const receipt of snapshot.operations)
-      this.reconcileSubmission(receipt);
-    if (this.unknownSubmissions.has(snapshot.session.id))
+      this.inboxTurn.reconcileSubmission(receipt);
+    if (this.inboxTurn.hasUnknownSubmission(snapshot.session.id))
       this.update({ isCreatingSession: true });
   }
   /** Visited sessions, least recent first. Memory only: never browser storage. */
@@ -3035,6 +1878,7 @@ export class AppStore {
   /** Private cached views and image URLs never cross an owner/server boundary. */
   private clearSessionMemory() {
     this.releaseInterrupt();
+    this.imageFallbacks.clearAll();
     this.sessionCache.clear();
     if (this.homeDraft) {
       for (const image of this.homeDraft.composerImages)
@@ -3077,6 +1921,7 @@ export class AppStore {
       this.sessionCache.delete(this.sessionCache.keys().next().value!);
   }
   private forgetSession(id: string) {
+    this.imageFallbacks.clearSession(id);
     this.sessionCache.delete(id);
     const draft = this.drafts.get(id);
     if (draft)
@@ -3150,6 +1995,7 @@ export class AppStore {
     )
       return;
     const previous = this.subscription;
+    this.socketWindows.set(subscription, subscription.snapshot);
     this.subscription = subscription;
     if (
       previous &&
@@ -3159,8 +2005,11 @@ export class AppStore {
     )
       this.loadedSubscriptions.add(subscription);
     this.snapshot(subscription.snapshot, previous?.snapshot);
+    this.update({ imageRetryEpoch: (this.state.imageRetryEpoch ?? 0) + 1 });
+    if (subscription.snapshot.session.status === "running")
+      this.requestDisplay(subscription, [], true);
     this.recordAppliedSessionBoundary(subscription, subscription.sequence);
-    this.refreshPermissions(subscription.pending?.permissions ?? null);
+    this.permissions.refresh(subscription.pending?.permissions ?? null);
     this.roundLimits.refresh(subscription.pending?.round_limits ?? null);
     if (this.clientTools.sessionId === subscription.snapshot.session.id)
       void this.bindClientTools(
@@ -3187,7 +2036,7 @@ export class AppStore {
     requireOpen = false,
     activateRuntime = true,
   ) {
-    if (!this.state.authSession?.authenticated || this.openingSession?.id === id) return;
+    if (this.state.pendingSessionCreation || !this.state.authSession?.authenticated || this.openingSession?.id === id) return;
     const outgoingOpening = this.openingSession;
     if (outgoingOpening) {
       this.attaching++;
@@ -3204,6 +2053,7 @@ export class AppStore {
       const ticket = this.attaching;
       const recovering = !!committed.status;
       const subscription = await committed.refresh();
+      this.update({ imageRetryEpoch: (this.state.imageRetryEpoch ?? 0) + 1 });
       // Joining a transport recovery restores observation only. Explicit
       // healthy-session navigation retains its existing activation behavior.
       if (recovering || historyOnly || !activateRuntime ||
@@ -3213,12 +2063,22 @@ export class AppStore {
       return;
     }
     const ticket = ++this.attaching;
-    const pluginRoute = () => {
+    const changing = id !== this.state.sessionId;
+    const selectedRoute = () => {
       const route = parseLocation(location.pathname, location.hash);
-      return route.sessionId === id &&
-        (route.page === "plugins" || route.page === "plugin")
-        ? { page: route.page, pluginId: route.pluginId ?? null }
-        : { page: "conversation", pluginId: null };
+      if (route.page === "dashboard")
+        return changing && this.state.viewMode === "plugin-management"
+          ? { viewMode: "chat" as const } : {};
+      const sameSession = route.sessionId === id;
+      const expanded = sameSession && route.page === "plugin";
+      const management = sameSession && route.viewMode === "plugin-management";
+      return {
+        page: expanded ? route.page : "conversation",
+        pluginId: expanded ? route.pluginId ?? null : null,
+        ...(management ? { viewMode: "plugin-management" as const, rightOverlayOpen: false }
+          : this.state.viewMode === "plugin-management" ? { viewMode: "chat" as const }
+          : {}),
+      };
     };
     const interactionId = crypto.randomUUID();
     const started = performance.now();
@@ -3227,7 +2087,6 @@ export class AppStore {
       sessionId: id,
       outcome: "started",
     });
-    const changing = id !== this.state.sessionId;
     const popupAtAttach = this.state.popup;
     const scope = JSON.stringify([
       this.api.base,
@@ -3235,7 +2094,10 @@ export class AppStore {
     ]);
     if (scope !== this.memoryScope) this.clearSessionMemory();
     this.memoryScope = scope;
-    if (changing) this.releaseInterrupt();
+    if (changing) {
+      this.imageFallbacks.retainSession(scope, id);
+      this.releaseInterrupt();
+    }
     const previous = this.subscription;
     const outgoing = this.state.sessionId;
     // A visited session renders from memory before any I/O. Its attachment
@@ -3259,6 +2121,8 @@ export class AppStore {
         swapped: !preserveComposer,
         view: {
           statistics: this.state.statistics,
+          viewMode: this.state.viewMode,
+          pluginId: this.state.pluginId,
           historyTruncated: this.state.historyTruncated,
           publicState: this.state.publicState,
           executionHistory: this.state.executionHistory,
@@ -3266,6 +2130,8 @@ export class AppStore {
           executionHistoryTruncated: this.state.executionHistoryTruncated,
           policy: this.state.policy,
           history: this.state.history,
+          historyAvailable: this.state.historyAvailable,
+          travelFailure: this.state.travelFailure,
         },
       };
       // The outgoing subscription's events no longer describe the view.
@@ -3279,7 +2145,7 @@ export class AppStore {
       suspendPreviews(transcript);
       this.update({
         sessionId: id,
-        ...pluginRoute(),
+        ...selectedRoute(),
         sessionAttachingId: id,
         sessionTransportRecovery: null,
         transcript,
@@ -3292,6 +2158,8 @@ export class AppStore {
           cached.snapshot.executions_truncated === true,
         policy: cached.snapshot.permission,
         history: cached.snapshot.history,
+        historyAvailable: cached.snapshot.history_available ?? null,
+        travelFailure: cached.snapshot.travel_failure ?? null,
       });
       this.recordFirstFrame(id, started, "cache");
     } else if (changing) this.cacheSession();
@@ -3306,6 +2174,8 @@ export class AppStore {
       (path) => this.api.url(path),
       () => this.displaySubscriptionParams(id),
       (view) => this.appliedSessionBoundaries.get(view),
+      () => this.api.applicationFrameBytes,
+      () => this.state.capabilities?.features.session_bootstrap_batches === true,
     );
     const restore = () => {
       if (!shown) return;
@@ -3329,8 +2199,8 @@ export class AppStore {
         id,
         this.displaySubscriptionParams(id),
         {
-          event: (event) => {
-            if (this.sessionSocket === socket) this.receive(event);
+          event: (event, textBytes, wireSequence) => {
+            if (this.sessionSocket === socket) this.receive(event, textBytes, wireSequence);
           },
           resubscribed: (next) => this.resubscribed(socket, next),
           authRequired: () => this.requireAuth(),
@@ -3338,7 +2208,15 @@ export class AppStore {
             if (this.sessionSocket !== socket) return;
             if (status) this.clientTools.transportDisconnected(id);
             if (this.state.sessionId !== id) return;
-            if (status) this.suspendReceive(false);
+            if (status) {
+              this.suspendReceive(false);
+              suspendPreviews(this.state.transcript);
+              this.update({
+                sessionTransportRecovery: status,
+                transcript: { ...this.state.transcript },
+              });
+              return;
+            }
             this.update({ sessionTransportRecovery: status });
           },
         },
@@ -3380,13 +2258,12 @@ export class AppStore {
     if (changing) {
       this.update({
         historyMutationPending: false,
-        inboxPending: this.inboxRequests.has(id),
-        retryPending: this.retryRequests.has(id),
+        inboxPending: this.inboxTurn.hasInboxRequest(id),
+        retryPending: this.inboxTurn.hasRetryRequest(id),
         retryOperationId: null,
       });
-      this.resetPermissions(id);
-      this.childRead++;
-      this.childrenRead++;
+      this.permissions.reset(id);
+      this.details.bumpAllReads();
       this.update({
         childList: null,
         childListError: null,
@@ -3399,6 +2276,7 @@ export class AppStore {
       });
       this.clientTools.reset();
     }
+    this.socketWindows.set(subscription, subscription.snapshot);
     this.subscription = subscription;
     if (
       previous &&
@@ -3419,7 +2297,7 @@ export class AppStore {
     }
     this.update({
       sessionId: id,
-      ...pluginRoute(),
+      ...selectedRoute(),
       sessionTransportRecovery: null,
       connection: "ws",
       ...(changing
@@ -3427,13 +2305,18 @@ export class AppStore {
         : {}),
       ...(changing && !preserveComposer ? { isCreatingSession: false } : {}),
     });
+    if (parseLocation(location.pathname, location.hash).sessionId === id)
+      this.rememberSessionRoute();
     this.snapshot(subscription.snapshot, base ?? previous?.snapshot);
+    this.update({ imageRetryEpoch: (this.state.imageRetryEpoch ?? 0) + 1 });
+    if (subscription.snapshot.session.status === "running")
+      this.requestDisplay(subscription, [], true);
     this.recordAppliedSessionBoundary(subscription, subscription.sequence);
     if (changing && !shown) this.recordFirstFrame(id, started, "server");
     if (this.state.popup.type === "subagentDetail" && this.state.popup.detail)
-      void this.hydrateChildDisplay(
+      void this.details.hydrateChildDisplay(
         this.state.popup.detail,
-        this.childRead,
+        this.details.currentChildRead,
         this.lifecycle,
       );
     traceEvent("session.snapshot.applied", {
@@ -3453,9 +2336,9 @@ export class AppStore {
     }
     await this.bindClientTools(id, subscription.snapshot, ticket);
     if (ticket !== this.attaching || this.state.sessionId !== id) return;
-    if (this.permissionParent !== id) this.resetPermissions(id);
+    if (this.permissions.parent !== id) this.permissions.reset(id);
     // Pending requests arrive with the attachment; no follow-up queries.
-    this.refreshPermissions(
+    this.permissions.refresh(
       (subscription.pending?.permissions ?? null) as PermissionRequests | null,
     );
     this.roundLimits.refresh(subscription.pending?.round_limits ?? null);
@@ -3474,11 +2357,27 @@ export class AppStore {
     const freshInitialization =
       subscription.snapshot.session.agent_initialization_deferred === true;
     const route = parseLocation(location.pathname, location.hash);
-    if (!(route.sessionId === id && (route.page === "plugins" || route.page === "plugin")))
+    if (
+      route.page !== "dashboard" &&
+      !(route.sessionId === id && (route.viewMode === "plugin-management" || route.page === "plugin"))
+    )
       location.hash = sessionPath(id);
+    const historyError = subscription.snapshot.history_recovery_error;
+    if (historyError) {
+      if (ticket === this.attaching) {
+        const message = historyError.code === "history_format_unsupported"
+          ? t("conversation.historyFormatUnsupported", {
+              format: historyError.format ?? 5,
+              required: historyError.required_format ?? 6,
+            })
+          : t("conversation.historyReadOnly");
+        this.toast(message, "error");
+      }
+      return;
+    }
     if (subscription.snapshot.session.host_flavor) {
       try {
-        await this.connectBrowserConversation(id);
+        await this.host.connectBrowserConversation(id);
         if (ticket === this.attaching) {
           const opened = await this.call<NativeSnapshot>(
             "session.open",
@@ -3494,9 +2393,9 @@ export class AppStore {
       }
     } else if (projectId) {
       // History is already mounted. This attachment alone owns activation.
-      await this.resumeProject(projectId, "resume_project:attach", false);
+      await this.host.resumeProject(projectId, "resume_project:attach", false);
       if (ticket !== this.attaching || this.state.sessionId !== id) return;
-      if (!this.hostReadyFor(projectId) || !this.state.hostConnection?.catalogReady) {
+      if (!this.host.hostReadyFor(projectId) || !this.state.hostConnection?.catalogReady) {
         if (requireOpen)
           throw new CommandError(
             this.state.hostConnection?.cause?.code ?? "host_detached",
@@ -3506,22 +2405,22 @@ export class AppStore {
         return;
       }
       if (this.state.hostConnection?.restoringSession) {
-        const attachment = { attempt: this.hostAttempt, projectId };
-        this.hostAttachment = attachment;
+        const attachment = { attempt: this.host.attempt, projectId };
+        this.host.setAttachment(attachment);
         try {
           const cycle = this.lifecycle;
-          const attempt = this.hostAttempt;
-          const revision = this.hostStateRevision;
+          const attempt = this.host.attempt;
+          const revision = this.host.stateRevision;
           const owner = this.state.authSession?.principal?.owner;
           const current = () =>
             ticket === this.attaching &&
-            revision === this.hostStateRevision &&
+            revision === this.host.stateRevision &&
             owner === this.state.authSession?.principal?.owner &&
-            this.hostReadyFor(projectId) &&
+            this.host.hostReadyFor(projectId) &&
             this.state.sessionId === id &&
             cycle === this.lifecycle &&
-            attempt === this.hostAttempt;
-          const opened = await this.openHostSession(projectId, id, current);
+            attempt === this.host.attempt;
+          const opened = await this.host.openHostSession(projectId, id, current);
           if (opened && freshInitialization && current()) this.snapshot(opened);
           if (
             opened &&
@@ -3539,170 +2438,14 @@ export class AppStore {
           if (ticket === this.attaching)
             this.toast(error instanceof Error ? error.message : String(error));
         } finally {
-          if (this.hostAttachment === attachment) {
-            this.hostAttachment = null;
-            this.flushProjectHostWatch();
-          }
+          this.host.clearAttachment(attachment);
         }
       }
     }
   }
-  private executionContentReads = new Set<string>();
-  private async hydrateExecution(event: NativeEvent) {
-    const data = event.data as any;
-    const executionId = data.execution_id,
-      callId = data.call_id;
-    if (
-      !Number.isSafeInteger(executionId) ||
-      executionId < 1 ||
-      !callId ||
-      !this.supports("executions.content")
-    )
-      return;
-    const id = event.session_id,
-      route = this.attaching,
-      cycle = this.lifecycle;
-    const fields: ("arguments" | "result")[] = ["arguments"];
-    if (["completed", "failed", "success", "result"].includes(data.phase))
-      fields.push("result");
-    await Promise.all(
-      fields.map(async (field) => {
-        const key = JSON.stringify([
-          cycle,
-          route,
-          id,
-          executionId,
-          callId,
-          field,
-          data.phase,
-        ]);
-        if (this.executionContentReads.has(key)) return;
-        this.executionContentReads.add(key);
-        try {
-          let page = await this.api.request<NativeExecutionContentPage>(
-            "executions.content",
-            { execution_id: executionId, field, cursor: 0, max_bytes: 65536 },
-            id,
-          );
-          const active = () =>
-            cycle === this.lifecycle &&
-            route === this.attaching &&
-            id === this.state.sessionId;
-          const valid = (value: NativeExecutionContentPage, cursor: number) =>
-            value.session_id === id &&
-            value.execution_id === executionId &&
-            value.call_id === callId &&
-            value.field === field &&
-            value.cursor === cursor;
-          if (!active() || !valid(page, 0)) return;
-          // Cap background hydration; never present an incomplete prefix as the full payload.
-          const first = page;
-          let content = page.content;
-          for (
-            let count = 1;
-            page.available && page.next_cursor < first.end_cursor && count < 64;
-            count++
-          ) {
-            const cursor = page.next_cursor;
-            if (cursor <= page.cursor) return;
-            page = await this.api.request<NativeExecutionContentPage>(
-              "executions.content",
-              { execution_id: executionId, field, cursor, max_bytes: 65536 },
-              id,
-            );
-            if (
-              !active() ||
-              !valid(page, cursor) ||
-              !page.available ||
-              page.source_hash !== first.source_hash ||
-              page.end_cursor !== first.end_cursor
-            )
-              return;
-            content += page.content;
-          }
-          page = { ...page, cursor: 0, content };
-          const blocks = this.state.transcript.blocks.map((block) => {
-            if (
-              block.sessionId !== id ||
-              block.callId !== callId ||
-              block.kind !== "tool"
-            )
-              return block;
-            if (
-              (block.executionId != null && block.executionId !== executionId) ||
-              (block.displayExecutionId != null &&
-                block.displayExecutionId !== executionId)
-            )
-              return block;
-            const position = block.preview ?? block.position;
-            if (
-              !position ||
-              position.epoch !== data.epoch ||
-              position.turn !== data.turn ||
-              position.round !== data.round
-            )
-              return block;
-            if (
-              block.preview &&
-              block.preview.operationId !== (data.operation_id ?? null)
-            )
-              return block;
-            const next = {
-              ...block,
-              executionId,
-              canonicalContent: { ...block.canonicalContent, [field]: page },
-            };
-            if (page.available && page.next_cursor < page.end_cursor) {
-              if (block.temporary) {
-                if (field === "arguments")
-                  next.tool = {
-                    ...block.tool!,
-                    input: t("execution.previewBounded"),
-                  };
-                else
-                  next.payload = {
-                    ...block.payload,
-                    text: t("execution.previewBounded"),
-                    structured: null,
-                  };
-              }
-            } else if (
-              page.available &&
-              (block.temporary || (field === "result" && !block.payload.text))
-            ) {
-              let value: unknown = page.content;
-              if (page.next_cursor >= page.end_cursor) {
-                try {
-                  value = JSON.parse(page.content);
-                } catch {
-                  /* Plain text is canonical too. */
-                }
-              }
-              if (field === "arguments")
-                next.tool = { ...block.tool!, input: value };
-              else
-                next.payload = {
-                  ...block.payload,
-                  text: page.content,
-                  structured: typeof value === "string" ? null : value,
-                };
-            }
-            return next;
-          });
-          this.update({ transcript: { ...this.state.transcript, blocks } });
-        } catch {
-          /* Live cards retain their truthful omitted preview; the detail reader can explicitly retry. */
-        } finally {
-          this.executionContentReads.delete(key);
-        }
-      }),
-    );
-  }
   private displaySubscriptionParams(id: string): {
-    display_watermark: number;
     history_lineage?: string;
   } {
-    const replay = this.state.transcript.displayReplay;
     const lineage =
       (this.state.sessionId === id
         ? this.state.transcript.historyView?.lineage
@@ -3710,155 +2453,128 @@ export class AppStore {
       (this.subscription?.snapshot.session.id === id
         ? this.subscription.snapshot.history_view?.lineage
         : this.sessionCache.get(id)?.snapshot.history_view?.lineage);
-    return replay?.sessionId === id && replay.lineage === lineage
-      ? { display_watermark: replay.watermark, history_lineage: lineage }
-      : {
-          display_watermark: 0,
-          ...(lineage ? { history_lineage: lineage } : {}),
-        };
+    return { history_lineage: lineage };
   }
-  private childDisplay?: {
-    parent: string;
-    child: string;
-    owner?: string;
-    lineage?: string;
-    watermark: number;
-    records: NonNullable<NativeChildDetail["display_records"]>;
-    graphs?: NonNullable<NativeChildDetail["display_graph_pages"]>;
-  };
-  private async hydrateChildDisplay(
-    detail: NativeChildDetail,
-    ticket: number,
-    cycle: number,
+  private appliedSessionBoundaries = new WeakMap<NativeSubscription, { applied: number }>();
+  private recordAppliedSessionBoundary(subscription: NativeSubscription, applied: number) {
+    this.appliedSessionBoundaries.set(subscription, { applied });
+  }
+  private droppedPreview: {
+    subscription: NativeSubscription;
+    through: number;
+    from: number;
+    wireSequence: number;
+  } | null = null;
+  private displayRead: {
+    subscription: NativeSubscription;
+    lineage: string;
+    messages: Set<string>;
+    verified: Set<string>;
+    evidence: Map<string, NativeDisplayMessageEvidence>;
+    failures: Set<string>;
+    verifiedFailures: Set<string>;
+    failedEvidence: Map<string, { text?: string; reasoning?: string }>;
+    preview: boolean;
+    attempt: string | null;
+    running: boolean;
+  } | null = null;
+  private requestDisplay(
+    subscription: NativeSubscription,
+    messages: NativeSnapshot["messages"] = [],
+    preview = false,
+    attempt: string | null = null,
+    failures: string[] = [],
   ) {
-    const parent = detail.parent_session_id,
-      child = detail.id;
-    const lineage = detail.history_view?.lineage;
-    const subscription = this.subscription;
-    const active = () =>
-      this.childRead === ticket &&
-      this.lifecycle === cycle &&
-      this.subscription === subscription &&
-      this.state.sessionId === parent &&
-      this.state.popup.type === "subagentDetail" &&
-      this.state.popup.childId === child &&
-      this.state.popup.detail?.history_view?.lineage === lineage;
-    if (!detail.display || !subscription || !active()) return;
-    const owner = this.state.authSession?.principal?.owner;
-    if (
-      this.childDisplay?.parent !== parent ||
-      this.childDisplay.child !== child ||
-      this.childDisplay.owner !== owner ||
-      this.childDisplay.lineage !== lineage
-    )
-      this.childDisplay = {
-        parent,
-        child,
-        owner,
-        lineage,
-        watermark: 0,
-        records: [],
-      };
-    const replay = this.childDisplay;
-    this.update({
-      popup: {
-        ...this.state.popup,
-        detail: {
-          ...detail,
-          display_records: replay.records,
-          display_graph_pages: replay.graphs,
-          display_coverage: detail.display.coverage,
-        },
-      },
-    });
-    if (replay.watermark >= detail.display.high_water) return;
+    const lineage = subscription.snapshot.history_view?.lineage;
+    if (!lineage || !this.supports("display.blocks")) return;
+    if (this.displayRead?.subscription !== subscription || this.displayRead.lineage !== lineage) {
+      this.displayRead = { subscription, lineage, messages: new Set(), verified: new Set(), evidence: new Map(),
+        failures: new Set(), verifiedFailures: new Set(), failedEvidence: new Map(),
+        preview: false, attempt: null, running: false };
+    }
+    const read = this.displayRead;
+    for (const message of messages) {
+      if (!read.verified.has(message.id)) read.messages.add(message.id);
+    }
+    for (const operation of failures) {
+      if (!read.verifiedFailures.has(operation)) read.failures.add(operation);
+    }
+    if (preview) {
+      read.preview = true;
+      read.attempt = attempt;
+    }
+    if (read.running || (!read.messages.size && !read.preview && !read.failures.size)) return;
+    read.running = true;
+    setTimeout(() => void this.readDisplay(read), 16);
+  }
+  private async readDisplay(read: NonNullable<AppStore["displayRead"]>) {
+    const sessionId = read.subscription.snapshot.session.id;
+    const current = () => this.displayRead === read && this.subscription === read.subscription &&
+      this.receiveSuspended !== read.subscription && this.state.sessionId === sessionId &&
+      this.state.transcript.historyView?.lineage === read.lineage;
     try {
-      await this.call(
-        "display.subscribe",
-        {
-          child_session_id: child,
-          history_lineage: lineage,
-          high_water: detail.display.high_water,
-          display_watermark: replay.watermark,
-        },
-        parent,
-      );
-    } catch {
-      if (active())
-        this.update({
-          popup: {
-            ...this.state.popup,
-            detail: {
-              ...this.state.popup.detail,
-              display_coverage: "unavailable",
-            },
-          },
+      while (current() && (read.messages.size || read.preview || read.failures.size)) {
+        const messages = [...read.messages].slice(0, 64);
+        const failed = messages.length ? undefined : read.failures.values().next().value;
+        const preview = messages.length === 0 && !failed && read.preview;
+        const attempt = preview ? read.attempt : null;
+        if (preview) {
+          read.preview = false;
+          read.attempt = null;
+        }
+        if (failed) {
+          read.failures.delete(failed);
+          read.verifiedFailures.add(failed);
+        }
+        for (const id of messages) read.messages.delete(id);
+        await readDisplayWindow(read.lineage, current, (cursor) => this.call<NativeDisplayBlockPage>(
+          "display.blocks", { history_lineage: read.lineage, message_ids: messages,
+            active_preview: preview, attempt_id: attempt, failed_operation_id: failed, cursor }, sessionId,
+        ), (blocks, coverage, evidence) => {
+          if (failed) {
+            const content = read.failedEvidence.get(failed) ?? {};
+            for (const block of blocks) {
+              const type = block.block.block_type;
+              if (type === "text" || type === "reasoning") content[type] = (content[type] ?? "") + block.text;
+            }
+            read.failedEvidence.set(failed, content);
+            this.snapshot(read.subscription.snapshot, undefined, read.subscription.snapshot, true);
+            return;
+          }
+          const loaded = new Set(read.subscription.snapshot.messages.map((message) => message.id));
+          let enrich = false;
+          for (const [id, message] of Object.entries(evidence ?? {})) {
+            if (!loaded.has(id)) continue;
+            read.evidence.set(id, message);
+            enrich = true;
+          }
+          if (enrich) this.snapshot(read.subscription.snapshot, undefined, read.subscription.snapshot, true);
+          const transcript = this.state.transcript;
+          applyDisplayWindow(transcript, sessionId, blocks.filter((block) => !block.message_id || loaded.has(block.message_id)));
+          this.update({ transcript: { ...transcript, displayCoverage: coverage } });
         });
+        if (current()) for (const id of messages) {
+          read.verified.add(id);
+          read.messages.delete(id);
+        }
+      }
+    } catch (error) {
+      if (current()) reportDiagnostic("session_socket", "display.blocks", error, undefined, "warn");
+    } finally {
+      read.running = false;
+      if (current() && (read.messages.size || read.preview || read.failures.size)) this.requestDisplay(read.subscription);
     }
   }
-  private receiveChildDisplay(page: NativeDisplayBatch) {
-    const replay = this.childDisplay;
-    if (
-      !replay ||
-      replay.owner !== this.state.authSession?.principal?.owner ||
-      this.state.popup.type !== "subagentDetail" ||
-      this.state.sessionId !== replay.parent ||
-      page.child_session_id !== replay.child ||
-      this.state.popup.childId !== replay.child ||
-      page.history_lineage !== replay.lineage ||
-      this.state.popup.detail?.history_view?.lineage !== replay.lineage ||
-      ![page.after, page.scanned_through, page.high_water].every(
-        Number.isSafeInteger,
-      ) ||
-      page.after < 0 ||
-      page.after > replay.watermark ||
-      page.scanned_through < page.after ||
-      page.scanned_through > page.high_water ||
-      !Array.isArray(page.records) ||
-      page.records.some(
-        (record) =>
-          !Number.isSafeInteger(record.sequence) ||
-          record.sequence <= page.after ||
-          record.sequence > page.scanned_through,
-      )
-    )
-      return;
-    const records = new Map(
-      replay.records.map((record) => [record.sequence, record]),
-    );
-    for (const record of page.records) records.set(record.sequence, record);
-    replay.records = [...records.values()].sort(
-      (a, b) => a.sequence - b.sequence,
-    );
-    if (page.graph) (replay.graphs ??= []).push(page.graph);
-    if (!page.error)
-      replay.watermark = Math.max(replay.watermark, page.scanned_through);
-    this.update({
-      popup: {
-        ...this.state.popup,
-        detail: {
-          ...this.state.popup.detail,
-          display_records: replay.records,
-          display_graph_pages: replay.graphs,
-          display_coverage: page.coverage,
-        },
-      },
-    });
-  }
-  private appliedSessionBoundaries = new WeakMap<NativeSubscription, { applied: number; watermark: number }>();
-  private recordAppliedSessionBoundary(subscription: NativeSubscription, applied: number) {
-    const { display_watermark: watermark } = this.displaySubscriptionParams(subscription.snapshot.session.id);
-    this.appliedSessionBoundaries.set(subscription, { applied, watermark });
-  }
-  private displayFragments = new DisplayFragments();
   private receiveQueue: {
     event: NativeEvent;
     subscription: NativeSubscription;
     bytes: number;
+    wireSequence: number;
   }[] = [];
   private receiveQueueBytes = 0;
   private receiveTimer: ReturnType<typeof setTimeout> | null = null;
   private drainingReceive = false;
+  private appliedPreview = 0;
   private receiveSuspended: NativeSubscription | null = null;
   private suspendReceive(reconnect = true) {
     const subscription = this.subscription;
@@ -3869,7 +2585,9 @@ export class AppStore {
     this.receiveTimer = null;
     this.receiveQueue = [];
     this.receiveQueueBytes = 0;
-    this.displayFragments = new DisplayFragments();
+    this.droppedPreview = null;
+    this.appliedPreview = 0;
+    this.displayRead = null;
     if (reconnect) this.sessionSocket?.reconnect();
   }
   private pendingDisplayProjection: {
@@ -3883,48 +2601,48 @@ export class AppStore {
     flushProjectedDisplay(pending.transcript, pending.sessionId);
     this.update({ transcript: { ...pending.transcript } });
   }
-  private receive(event: NativeEvent) {
+  private receiveQueueFits(bytes: number) {
+    return this.receiveQueue.length < RECEIVE_FRAME_LIMIT &&
+      this.receiveQueueBytes + bytes <= RECEIVE_BYTE_LIMIT;
+  }
+  private receive(event: NativeEvent, bytes: number, wireSequence: number) {
     const subscription = this.subscription;
-    if (!subscription || this.receiveSuspended === subscription) return;
-    if (
-      !this.drainingReceive &&
-      (this.receiveQueue.length ||
-        event.event === "display.batch" ||
-        event.event === "display.settled" ||
-        event.event === "display.fragment")
-    ) {
-      // Account every decoded payload, including large tool/execution events
-      // queued behind catch-up; never underestimate them as fixed-size notices.
-      const bytes = JSON.stringify(event).length * 2;
-      if (
-        this.receiveQueue.length >= 512 ||
-        this.receiveQueueBytes + bytes > 128 * 1024 * 1024
-      ) {
-        this.receiveQueue = [];
-        this.receiveQueueBytes = 0;
-        this.displayFragments = new DisplayFragments();
-        reportDiagnostic(
-          "session_socket",
-          "catchup_queue",
-          {
-            code: "catchup_overflow",
-            message: "Display catch-up queue exceeded its byte budget",
-          },
-          undefined,
-          "warn",
-        );
-        this.suspendReceive();
-        return;
-      }
-      this.receiveQueue.push({ event, subscription, bytes });
-      this.receiveQueueBytes += bytes;
-      if (this.receiveTimer === null)
-        this.receiveTimer = setTimeout(() => this.drainReceive(), 0);
+    if (!subscription || this.receiveSuspended === subscription ||
+      event.subscription_id !== subscription.subscription_id) return;
+    const defer = canDeferLiveProjection(event);
+    if (!defer) {
+      if (this.receiveQueue.length || this.droppedPreview) this.drainReceive(true);
+      if (this.subscription === subscription && this.receiveSuspended !== subscription)
+        this.receiveNow(event, wireSequence);
+      this.acknowledgePreview();
       return;
     }
-    this.receiveNow(event);
+    if (this.droppedPreview) {
+      this.drainReceive();
+      if (this.subscription !== subscription || this.receiveSuspended === subscription) return;
+      if (this.droppedPreview) {
+        this.droppedPreview.through = event.sequence;
+        this.droppedPreview.wireSequence = wireSequence;
+        this.observePreviewCredit(event);
+        return;
+      }
+    }
+    if (!this.receiveQueueFits(bytes)) {
+      this.drainReceive();
+      if (this.subscription !== subscription || this.receiveSuspended === subscription) return;
+      if (!this.receiveQueueFits(bytes)) {
+        this.droppedPreview = { subscription, through: event.sequence, from: event.sequence, wireSequence };
+        this.observePreviewCredit(event);
+        return;
+      }
+    }
+    this.receiveQueue.push({ event, subscription, bytes, wireSequence });
+    this.receiveQueueBytes += bytes;
+    if (this.receiveTimer === null)
+      this.receiveTimer = setTimeout(() => this.drainReceive(), 0);
   }
-  private drainReceive() {
+  private drainReceive(throughReliableBoundary = false) {
+    if (this.receiveTimer !== null) clearTimeout(this.receiveTimer);
     this.receiveTimer = null;
     const started = performance.now();
     this.drainingReceive = true;
@@ -3936,22 +2654,44 @@ export class AppStore {
         // A replacement subscribe owns its own ordered stream. Unprocessed old
         // bytes never certify receipt on that replacement's watermark.
         if (next.subscription === this.subscription)
-          this.receiveNow(next.event);
-      } while (this.receiveQueue.length && performance.now() - started < 8);
+          this.receiveNow(next.event, next.wireSequence);
+      } while (this.receiveQueue.length && (throughReliableBoundary || performance.now() - started < 8));
+      const dropped = this.droppedPreview;
+      if (!this.receiveQueue.length && dropped) {
+        this.droppedPreview = null;
+        if (dropped.subscription === this.subscription && dropped.from === dropped.subscription.sequence + 1) {
+          dropped.subscription.sequence = dropped.through;
+          this.recordAppliedSessionBoundary(dropped.subscription, dropped.wireSequence);
+          this.requestDisplay(dropped.subscription, [], true);
+        }
+      }
     } finally {
       this.flushReceivedDisplay();
+      this.acknowledgePreview();
       this.drainingReceive = false;
       if (this.receiveQueue.length && this.receiveTimer === null)
         this.receiveTimer = setTimeout(() => this.drainReceive(), 0);
     }
   }
-  private receiveNow(event: NativeEvent) {
+  private receiveNow(event: NativeEvent, wireSequence: number) {
     const subscription = this.subscription;
-    const applied = this.applyReceivedEvent(event);
-    if (applied && subscription && subscription === this.subscription)
-      this.recordAppliedSessionBoundary(subscription, event.sequence);
+    const applied = this.applyReceivedEvent(event, wireSequence);
+    if (applied && subscription && subscription === this.subscription) {
+      this.recordAppliedSessionBoundary(subscription, wireSequence);
+      this.observePreviewCredit(event);
+    }
   }
-  private applyReceivedEvent(event: NativeEvent): boolean | undefined {
+  private observePreviewCredit(event: NativeEvent) {
+    if (event.event === "model_observation" && typeof event.data.preview_progress === "number" &&
+      Number.isSafeInteger(event.data.preview_progress) && event.data.preview_progress > this.appliedPreview)
+      this.appliedPreview = event.data.preview_progress;
+  }
+  private acknowledgePreview() {
+    if (!this.appliedPreview) return;
+    this.sessionSocket?.acknowledgeDisplay(this.appliedPreview);
+    this.appliedPreview = 0;
+  }
+  private applyReceivedEvent(event: NativeEvent, wireSequence: number): boolean | undefined {
     if (!this.subscription || this.receiveSuspended === this.subscription)
       return;
     const order = subscriptionOrder(this.subscription, event);
@@ -3981,15 +2721,30 @@ export class AppStore {
       // Attachment identity and explicit session.open + subscribe below still
       // have to succeed; relay failures and detached API responses remain fatal.
       const establishing =
-        this.hostAttachment?.attempt === this.hostAttempt &&
-        this.hostAttachment?.projectId === projectId;
+        this.host.attachment?.attempt === this.host.attempt &&
+        this.host.attachment?.projectId === projectId;
       const data = event.data as { readiness?: NativeHostReadiness };
       if (!establishing || data.readiness) {
-        this.suspendHost(projectId ?? undefined, undefined, data.readiness);
-        void this.observeHostChange(false, true);
+        this.host.suspendHost(projectId ?? undefined, undefined, data.readiness);
+        void this.host.observeHostChange(false, true);
       }
     }
     if (order === "gap" || event.event === "resync_required") {
+      reportDiagnostic(
+        "session_socket",
+        "resync",
+        {
+          code: order === "gap" ? "sequence_gap" : "resync_required",
+          message: "Session event stream requires reconciliation",
+          details: {
+            operation: event.event,
+            received_sequence: wireSequence,
+            applied_sequence: this.appliedSessionBoundaries.get(this.subscription)?.applied,
+          },
+        },
+        undefined,
+        "warn",
+      );
       // A transport gap suspends advisory updates, not already witnessed model
       // responses or execution details. The replacement barrier arrives through
       // `resubscribed` and reconciles retained identities in place.
@@ -4008,31 +2763,9 @@ export class AppStore {
       return;
     }
     this.subscription.sequence = event.sequence;
-    const assembled = this.displayFragments.receive(event);
-    if (!assembled) {
-      const failure = this.displayFragments.takeFailure();
-      if (failure) {
-        reportDiagnostic(
-          "session_socket",
-          "display_fragment",
-          {
-            code: "display_fragment_invalid",
-            message: failure,
-          },
-          undefined,
-          "warn",
-        );
-        this.suspendReceive();
-      }
-      return;
-    }
-    event = assembled;
-    const deferredDisplay =
-      this.drainingReceive &&
-      (event.event === "display.batch" || event.event === "display.settled") &&
-      !event.data.child_session_id;
+    const deferredDisplay = this.drainingReceive && canDeferLiveProjection(event);
     if (!deferredDisplay) this.flushReceivedDisplay();
-    if (this.fenced(event)) return;
+    if (this.fenced(event)) return true;
     if (deferredDisplay) {
       applyEvent(this.state.transcript, event, false);
       this.pendingDisplayProjection = {
@@ -4042,77 +2775,26 @@ export class AppStore {
       return true;
     }
     switch (event.event) {
-      case "display.batch":
-      case "display.settled":
-        if (event.data.child_session_id) {
-          this.receiveChildDisplay(event.data);
-          return true;
-        }
-        break;
+      case "display.dirty":
+        this.requestDisplay(this.subscription, [], true, event.data.attempt_id ?? null);
+        return true;
       case "round_limit.requested":
       case "round_limit.settled":
         this.roundLimits.receive(event);
         break;
       case "permission.updated":
-      case "permission.requested": {
-        const request = event.data.request;
-        if (
-          request?.parent_session_id === this.state.sessionId &&
-          !this.permissionSettled.has(request.request_id)
-        ) {
-          this.permissionEventVersion++;
-          this.permissionRequests.set(request.request_id, request);
-          this.projectPermissions();
-        }
+      case "permission.requested":
+        this.permissions.onPermissionRequested(event.data.request);
         break;
-      }
-      case "permission.proposal.requested": {
-        const proposal = event.data.proposal;
-        if (
-          proposal.parent_session_id === this.state.sessionId &&
-          !this.proposalSettled.has(proposal.proposal_id)
-        ) {
-          this.permissionProposals.set(proposal.proposal_id, proposal);
-          this.projectPermissions();
-        }
+      case "permission.proposal.requested":
+        this.permissions.onProposalRequested(event.data.proposal);
         break;
-      }
-      case "permission.proposal.settled": {
-        this.proposalSettled.add(event.data.proposal_id);
-        this.permissionProposals.delete(event.data.proposal_id);
-        this.proposalSubmitting.delete(event.data.proposal_id);
-        this.projectPermissions();
-        this.toast(
-          t(`permission.proposal.${event.data.status}`) +
-            (event.data.reason ? ` · ${event.data.reason}` : ""),
-        );
+      case "permission.proposal.settled":
+        this.permissions.onProposalSettled(event.data);
         break;
-      }
-      case "permission.settled": {
-        const settled = event.data;
-        if (settled.parent_session_id === this.state.sessionId) {
-          this.update({
-            permissionDecisions: retainPermissionDecisions(
-              this.state.permissionDecisions ?? [],
-              [settled],
-              this.state.sessionId,
-            ),
-          });
-          this.permissionEventVersion++;
-          if (settled.source === "review")
-            this.toast(
-              t("permission.autoDecision", {
-                action: t(`permission.action.${settled.decision}`),
-                reason: settled.review_reason ?? settled.reason ?? "",
-              }),
-            );
-          this.permissionSettled.add(settled.request_id);
-          this.permissionRequests.delete(settled.request_id);
-          this.permissionSubmitting.delete(settled.request_id);
-          this.projectPermissions();
-        }
+      case "permission.settled":
+        this.permissions.onPermissionSettled(event.data);
         break;
-      }
       case "client_tools.lease_changed":
         this.clientTools.leaseChanged(event.data.executor_connected);
         break;
@@ -4133,7 +2815,7 @@ export class AppStore {
         }
         return true;
       case "compaction":
-        this.compactLifecycle(event.session_id, event.data);
+        this.compaction.compactLifecycle(event.session_id, event.data);
         break;
       case "executions.updated": {
         this.executionHistoryRevision++;
@@ -4154,19 +2836,57 @@ export class AppStore {
       case "session.meta":
       case "blocks.page":
       case "blocks.upsert": {
-        const next = materialize(
-          this.subscription.snapshot,
-          event.event,
-          event.data,
-        );
+        const wire = this.socketWindows.get(this.subscription)!;
+        const next = materialize(wire, event.event, event.data);
         if (next.incomplete) {
+          reportDiagnostic(
+            "session_socket",
+            "resync",
+            {
+              code: "incomplete_increment",
+              message: "Session increment could not be applied to the current view",
+              details: {
+                operation: event.event,
+                received_sequence: wireSequence,
+                applied_sequence: this.appliedSessionBoundaries.get(this.subscription)?.applied,
+              },
+            },
+            undefined,
+            "warn",
+          );
           this.suspendReceive();
           return;
         }
-        this.snapshot(next.view, undefined, next.view, event.event === "session.meta");
+        if (event.event === "blocks.upsert" && event.data.transition) {
+          this.update({
+            transcript: {
+              ...this.state.transcript,
+              historyResetRevision: (this.state.transcript.historyResetRevision ?? 0) + 1,
+            },
+          });
+          this.plugins.resetHistory();
+        }
+        this.socketWindows.set(this.subscription, next.view);
+        if (event.event === "session.meta") {
+          const projected = materialize(this.subscription.snapshot, event.event, event.data).view;
+          this.snapshot(projected, undefined, this.historyTargets.get(this.subscription) ?? wire, true);
+        } else {
+          this.historyResetPending.delete(this.subscription);
+          const { messages, messages_truncated, next_cursor, history_view } = next.view;
+          this.snapshot({
+            ...this.subscription.snapshot,
+            messages,
+            messages_truncated,
+            next_cursor,
+            history_view,
+          });
+        }
         return true;
       }
       case "history.reset":
+        this.historyResetPending.add(this.subscription);
+        this.historyTargets.delete(this.subscription);
+        this.displayRead = null;
         this.update({
           transcript: {
             ...this.state.transcript,
@@ -4178,7 +2898,7 @@ export class AppStore {
         return true; // The authoritative blocks.page follows on this subscription.
       case "tool":
         applyEvent(this.state.transcript, event);
-        void this.hydrateExecution(event);
+        void this.details.hydrateExecution(event);
         break;
       case "session":
         applyEvent(this.state.transcript, event);
@@ -4186,23 +2906,25 @@ export class AppStore {
         break;
       case "turn":
         applyEvent(this.state.transcript, event);
-        this.reconcileSubmission(event.data);
+        this.inboxTurn.reconcileSubmission(event.data);
         break;
       case "model_observation":
-      case "display.fragment":
       case "display.unavailable":
       case "child.display.available":
       case "child.display.unavailable":
         // Model and display traffic says nothing about the Project Host route.
         break;
+      case "child.status":
+        this.details.onChildStatus(event.data);
+        break;
+      case "child.permission.updated":
+        this.details.onChildPermissionUpdated(event.data);
+        break;
       case "host_connection":
         // A generation-less carrier notice is only an invalidation hint.
-        void this.observeHostChange(false, true);
+        void this.host.observeHostChange(false, true);
         break;
       case "host_detached":
-      case "resync_required":
-        // Fragment and resync frames are normally consumed above. Remaining
-        // advisory facts retain their existing projector/update path.
         break;
       default: {
         const unhandled: never = event;
@@ -4292,266 +3014,8 @@ export class AppStore {
     }
     return false;
   }
-  private unknownSubmissions = new Map<
-    string,
-    {
-      operationId: string;
-      text: string;
-      imageIds: string[];
-      epoch: number;
-      route: number;
-      status?: NativeOperation["status"];
-    }
-  >();
-  private inboxRequests = new Map<
-    string,
-    {
-      operationId: string;
-      method: "turn.queue" | "turn.steer";
-      text: string;
-      imageIds: string[];
-      epoch: number;
-      route: number;
-    }
-  >();
-  private retryRequests = new Map<
-    string,
-    { operationId: string; route: number; history: string }
-  >();
-  private inboxEdits = new Map<
-    string,
-    {
-      key: string;
-      sessionId: string;
-      inboxId: string;
-      method: string;
-      route: number;
-      expectedRevision: number;
-      take: boolean;
-      epoch: number;
-      observed?: boolean;
-      terminalPayloadRead?: boolean;
-    }
-  >();
-  private async observeInboxEdit(operationId: string, terminalPayload = false) {
-    const request = this.inboxEdits.get(operationId);
-    if (
-      !request ||
-      (terminalPayload ? request.terminalPayloadRead : request.observed)
-    )
-      return;
-    if (terminalPayload) request.terminalPayloadRead = true;
-    else request.observed = true;
-    const cycle = this.lifecycle;
-    try {
-      const receipt = await this.call<NativeOperation>(
-        "turn.get",
-        { operation_id: operationId },
-        request.sessionId,
-      );
-      if (cycle === this.lifecycle) this.reconcileSubmission(receipt);
-    } catch {
-      /* One observation only; later full terminal receipts may still settle. */
-    }
-  }
-  private reconcileSubmission(receipt: NativeOperation) {
-    if (!OPEN_RECEIPT.has(receipt.status)) this.plugins.forget(receipt.id);
-    const edit = this.inboxEdits.get(receipt.id);
-    if (
-      edit &&
-      receipt.session_id === edit.sessionId &&
-      receipt.method === edit.method &&
-      !OPEN_RECEIPT.has(receipt.status)
-    ) {
-      const result = receipt.result as {
-        item?: {
-          input?: NonNullable<AppState["inboxRetrieved"]>[string]["input"];
-        };
-        error?: { message?: string };
-      } | null;
-      if (
-        edit.take &&
-        receipt.status === "completed" &&
-        !result?.item?.input?.parts
-      ) {
-        void this.observeInboxEdit(receipt.id, true);
-        return;
-      }
-      this.inboxEdits.delete(receipt.id);
-      if (edit.take && receipt.status === "completed") {
-        const input = result?.item?.input;
-        if (input?.parts) {
-          this.update({
-            inboxRetrieved: {
-              ...this.state.inboxRetrieved,
-              [edit.sessionId]: { operationId: receipt.id, input },
-            },
-          });
-          if (
-            edit.route === this.composerRoute &&
-            edit.epoch === this.draftEpoch &&
-            edit.sessionId === this.state.sessionId &&
-            edit.inboxId === this.state.transcript.inboxId
-          )
-            this.restoreInboxInput();
-        }
-      }
-      const prior = this.state.inboxMutations?.[edit.key];
-      if (prior?.operationId === receipt.id) {
-        const reason = result?.error?.message;
-        if (
-          receipt.status !== "completed" &&
-          edit.sessionId === this.state.sessionId &&
-          edit.route === this.composerRoute
-        )
-          this.toast(
-            t("composer.inbox.mutationFailed", {
-              reason: reason ?? receipt.status,
-            }),
-            "error",
-          );
-        this.update({
-          inboxMutations: {
-            ...this.state.inboxMutations,
-            [edit.key]: {
-              ...prior,
-              status: receipt.status,
-              error:
-                receipt.status === "completed"
-                  ? undefined
-                  : t("composer.inbox.mutationFailed", {
-                      reason: reason ?? receipt.status,
-                    }),
-            },
-          },
-        });
-      }
-    }
-    const inbox = this.inboxRequests.get(receipt.session_id);
-    if (
-      inbox &&
-      receipt.id === inbox.operationId &&
-      receipt.method === inbox.method &&
-      !OPEN_RECEIPT.has(receipt.status)
-    ) {
-      this.inboxRequests.delete(receipt.session_id);
-      if (receipt.session_id === this.state.sessionId) {
-        if (
-          receipt.status === "completed" &&
-          inbox.epoch === this.draftEpoch &&
-          inbox.route === this.composerRoute &&
-          this.state.composer === inbox.text &&
-          !this.state.imageIntakePending &&
-          sameImageIds(this.state.composerImages, inbox.imageIds)
-        )
-          this.clearComposer();
-        this.update({ inboxPending: false });
-        if (FAILED_RECEIPT.has(receipt.status)) {
-          const reason =
-            (receipt.result as { error?: { message?: string } } | null)?.error
-              ?.message ?? receipt.status;
-          this.toast(t("composer.inbox.failed", { reason }), "error");
-        }
-      }
-    }
-    const retry = this.retryRequests.get(receipt.session_id);
-    if (
-      receipt.method === "turn.retry" &&
-      retry &&
-      receipt.id === retry.operationId &&
-      receipt.status !== "unknown"
-    ) {
-      if (
-        receipt.session_id === this.state.sessionId &&
-        retry.route === this.composerRoute &&
-        retry.history === JSON.stringify(this.state.history)
-      )
-        projectRetryReceipt(this.state.transcript, receipt);
-      this.retryRequests.delete(receipt.session_id);
-      if (receipt.session_id === this.state.sessionId)
-        this.update({
-          retryPending: false,
-          retryOperationId:
-            receipt.status === "failed" &&
-            this.state.retryOperationId === receipt.id
-              ? receipt.id
-              : null,
-        });
-    }
-    const pending = this.unknownSubmissions.get(receipt.session_id);
-    if (
-      !pending ||
-      receipt.id !== pending.operationId ||
-      !["turn.submit", "turn.queue"].includes(receipt.method) ||
-      receipt.status === "unknown" ||
-      (receipt.method === "turn.queue" &&
-        ["accepted", "running"].includes(receipt.status))
-    )
-      return;
-    pending.status = receipt.status;
-    // Queue completion certifies retention in the inbox, never model completion.
-    if (
-      receipt.session_id === this.state.sessionId &&
-      receipt.method === "turn.queue" &&
-      receipt.status === "completed"
-    ) {
-      this.state.transcript = {
-        ...this.state.transcript,
-        blocks: this.state.transcript.blocks.map((block) =>
-          block.temporary &&
-          block.role === "user" && isDirectUserSource(block.payload.source) &&
-          block.operationId === receipt.id
-            ? { ...block, submissionStatus: "admitted" as const }
-            : block,
-        ),
-      };
-    }
-    this.unknownSubmissions.delete(receipt.session_id);
-    if (receipt.session_id !== this.state.sessionId) return;
-    if (
-      ["accepted", "running", "completed"].includes(receipt.status) &&
-      pending.epoch === this.draftEpoch &&
-      pending.route === this.composerRoute &&
-      this.state.composer === pending.text &&
-      sameImageIds(this.state.composerImages, pending.imageIds)
-    )
-      this.clearComposer();
-    if (
-      FAILED_RECEIPT.has(receipt.status) &&
-      pending.route === this.composerRoute
-    ) {
-      const error = (
-        receipt.result as { error?: { code?: string; message?: string } } | null
-      )?.error;
-      const reason =
-        error?.code === "continuation_pending"
-          ? failureText(error)
-          : (error?.message ?? t(`execution.status.${receipt.status}`));
-      this.update({
-        transcript: {
-          ...this.state.transcript,
-          blocks: this.state.transcript.blocks.filter(
-            (block) =>
-              !(
-                block.temporary &&
-                block.role === "user" && isDirectUserSource(block.payload.source) &&
-                block.operationId === receipt.id
-              ),
-          ),
-        },
-      });
-      this.toast(t("composer.submit.failed", { reason }), "error");
-    }
-    this.update({ isCreatingSession: false });
-  }
   private draftEpoch = 0;
   private intakeCount = 0;
-  private compactTerminal = new Set<string>();
-  private compactDraft: {
-    operationId: string;
-    text: string;
-    epoch: number;
-  } | null = null;
   private clearComposer() {
     ++this.draftEpoch;
     this.intakeCount = 0;
@@ -4588,7 +3052,7 @@ export class AppStore {
       cycle === this.lifecycle &&
       id === this.state.sessionId &&
       project === this.state.draftWorkspace.projectId;
-    const budget = this.state.capabilities?.limits.command_bytes ?? 1024 * 1024;
+    const limits = this.state.capabilities?.limits;
     this.intakeCount++;
     this.update({ imageIntakePending: true });
     const prepared: ComposerImage[] = [];
@@ -4623,10 +3087,11 @@ export class AppStore {
         this.state.capabilities?.limits,
       );
       if (
+        advertisedFrameBytes(limits?.max_frame_bytes) === undefined &&
         !turnFitsBudget(
           this.state.composer,
           [...this.state.composerImages, ...prepared],
-          budget,
+          limits?.command_bytes ?? 1024 * 1024,
         )
       )
         throw Error(t("composer.images.tooLarge"));
@@ -4779,1179 +3244,8 @@ export class AppStore {
         this.update({ modeSelectionPending: false });
     }
   }
-  private syncCompact(snapshot: NativeSnapshot) {
-    const current = this.state.compactOperation;
-    const operations = snapshot.operations.filter(
-      (operation) => operation.method === "session.compact",
-    );
-    const active = operations.find(
-      (operation) =>
-        ["accepted", "running"].includes(operation.status) &&
-        !this.compactTerminal.has(operation.id),
-    );
-    if (active) {
-      this.update({
-        compactInflight: true,
-        compactOperation: {
-          operation_id: active.id,
-          sessionId: snapshot.session.id,
-          instruction:
-            current?.operation_id === active.id ? current.instruction : "",
-          status: "running",
-        },
-      });
-    } else if (current?.sessionId === snapshot.session.id) {
-      const receipt = operations.find(
-        (operation) => operation.id === current.operation_id,
-      );
-      if (
-        receipt &&
-        !["accepted", "running", "unknown"].includes(receipt.status)
-      )
-        this.compactLifecycle(snapshot.session.id, {
-          operation_id: receipt.id,
-          status:
-            receipt.status === "completed"
-              ? "completed"
-              : receipt.status === "cancelled"
-                ? "cancelled"
-                : "failed",
-          error: (receipt.result as any)?.error,
-        });
-    } else this.update({ compactInflight: false, compactOperation: null });
-  }
-  private compactLifecycle(sessionId: string, event: CompactLifecycle) {
-    if (sessionId !== this.state.sessionId) return;
-    const prior = this.state.compactOperation;
-    if (
-      event.status === "running" &&
-      this.compactTerminal.has(event.operation_id)
-    )
-      return;
-    if (
-      prior?.sessionId === sessionId &&
-      prior.operation_id !== event.operation_id &&
-      prior.status === "running"
-    )
-      return;
-    const terminal = event.status !== "running";
-    if (terminal) this.compactTerminal.add(event.operation_id);
-    this.update({
-      compactInflight: !terminal,
-      compactOperation: {
-        ...event,
-        sessionId,
-        instruction:
-          prior?.operation_id === event.operation_id ? prior.instruction : "",
-      },
-      transcript: { ...this.state.transcript, compactionActive: !terminal },
-    });
-    if (
-      event.status === "completed" &&
-      this.compactDraft?.operationId === event.operation_id &&
-      this.compactDraft.epoch === this.draftEpoch &&
-      this.state.composer === this.compactDraft.text
-    )
-      this.clearComposer();
-    if (terminal && this.compactDraft?.operationId === event.operation_id)
-      this.compactDraft = null;
-  }
-  private recoveryActive = new Set<string>();
-  private recoveryRequests = new Map<
-    string,
-    { operationId: string; method: string }
-  >();
-  private async recoverSession(
-    method: "session.retry_agent_init" | "session.retry_auto_compaction",
-  ) {
-    const id = this.state.sessionId,
-      snapshot = this.subscription?.snapshot;
-    if (
-      !id ||
-      snapshot?.session.id !== id ||
-      snapshot.session.archived ||
-      this.recoveryActive.has(id) ||
-      this.state.transcript.sessionStatus === "running"
-    )
-      throw Error(t("sessionRecovery.unavailable"));
-    const previous = this.recoveryRequests.get(id);
-    if (previous && previous.method !== method)
-      throw Error(t("sessionRecovery.checkFirst"));
-    const operationId = previous?.operationId ?? crypto.randomUUID(),
-      cycle = this.lifecycle;
-    this.recoveryRequests.set(id, { operationId, method });
-    this.recoveryActive.add(id);
-    this.update({
-      sessionRecoveryPending: true,
-      sessionRecoveryUnknown: !!previous,
-    });
-    try {
-      if (previous) {
-        const receipt = await this.call<NativeOperation>(
-          "turn.get",
-          { operation_id: operationId },
-          id,
-        );
-        if (
-          receipt.session_id !== id ||
-          receipt.id !== operationId ||
-          receipt.method !== method
-        )
-          throw Error(t("sessionRecovery.checkFirst"));
-        if (["accepted", "running", "unknown"].includes(receipt.status)) return;
-      } else {
-        const result = await this.call<NativeSnapshot | { compacted: boolean }>(
-          method,
-          {
-            operation_id: operationId,
-            expected_revision: snapshot.session.revision,
-          },
-          id,
-        );
-        if (
-          method === "session.retry_agent_init" &&
-          "session" in result &&
-          cycle === this.lifecycle &&
-          this.state.sessionId === id
-        )
-          this.snapshot(result);
-      }
-      this.recoveryRequests.delete(id);
-    } catch (error) {
-      if (!previous && !(error instanceof CommandError && error.outcomeUnknown))
-        this.recoveryRequests.delete(id);
-      throw error;
-    } finally {
-      this.recoveryActive.delete(id);
-      if (cycle === this.lifecycle && this.state.sessionId === id)
-        this.update({
-          sessionRecoveryPending: false,
-          sessionRecoveryUnknown: this.recoveryRequests.has(id),
-        });
-    }
-  }
-  private async compact(instruction: string, sourceDraft?: string) {
-    const id = this.state.sessionId,
-      selected = this.state.sessions.find((item) => item.id === id);
-    if (
-      !id ||
-      !this.supports("session.compact") ||
-      !this.editableComposer() ||
-      selected?.archived ||
-      this.state.transcript.sessionStatus !== "idle" ||
-      this.state.transcript.inboxActive ||
-      this.state.compactInflight ||
-      this.state.isCreatingSession ||
-      this.state.modeSelectionPending
-    )
-      throw Error(t("composer.compact.unavailable"));
-    if (new TextEncoder().encode(instruction).byteLength > 32768)
-      throw Error(t("composer.compact.tooLarge"));
-    const operationId = crypto.randomUUID(),
-      cycle = this.lifecycle,
-      route = this.composerRoute;
-    if (sourceDraft !== undefined)
-      this.compactDraft = {
-        operationId,
-        text: sourceDraft,
-        epoch: this.draftEpoch,
-      };
-    this.update({
-      compactInflight: true,
-      compactOperation: {
-        sessionId: id,
-        operation_id: operationId,
-        instruction,
-        status: "running",
-      },
-    });
-    try {
-      const snapshot = await this.call<NativeSnapshot>(
-        "session.compact",
-        { instruction, operation_id: operationId },
-        id,
-      );
-      if (
-        cycle !== this.lifecycle ||
-        route !== this.composerRoute ||
-        id !== this.state.sessionId
-      )
-        return;
-      const current = this.state.sessions.find((item) => item.id === id);
-      if (snapshot.session.revision >= (current?.revision ?? 0))
-        this.snapshot(snapshot);
-    } catch (error) {
-      if (
-        cycle === this.lifecycle &&
-        route === this.composerRoute &&
-        id === this.state.sessionId
-      ) {
-        if (this.compactTerminal.has(operationId)) return;
-        if (error instanceof CommandError && error.outcomeUnknown) {
-          this.update({
-            compactOperation: {
-              ...this.state.compactOperation!,
-              outcomeUnknown: true,
-            },
-          });
-          void this.call<NativeOperation>(
-            "turn.get",
-            { operation_id: operationId },
-            id,
-          )
-            .then((receipt) => {
-              if (
-                cycle !== this.lifecycle ||
-                route !== this.composerRoute ||
-                id !== this.state.sessionId ||
-                receipt.session_id !== id ||
-                receipt.id !== operationId ||
-                receipt.method !== "session.compact"
-              )
-                return;
-              if (
-                ["accepted", "running"].includes(receipt.status) &&
-                !this.compactTerminal.has(operationId)
-              )
-                this.update({
-                  compactOperation: {
-                    ...this.state.compactOperation!,
-                    outcomeUnknown: false,
-                  },
-                });
-              if (!["accepted", "running", "unknown"].includes(receipt.status))
-                this.compactLifecycle(id, {
-                  operation_id: receipt.id,
-                  status:
-                    receipt.status === "completed"
-                      ? "completed"
-                      : receipt.status === "cancelled"
-                        ? "cancelled"
-                        : "failed",
-                  error: (receipt.result as any)?.error,
-                });
-            })
-            .catch(() => {
-              /* Uncertain admission remains blocked until snapshot/receipt reconciliation. */
-            });
-        } else
-          this.compactLifecycle(id, {
-            operation_id: operationId,
-            status: "failed",
-            error: {
-              code: error instanceof CommandError ? error.code : "failed",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          });
-      }
-      throw error;
-    }
-  }
-  private restoreInboxInput() {
-    const id = this.state.sessionId;
-    const staged = id ? this.state.inboxRetrieved?.[id] : undefined;
-    if (
-      !id ||
-      !staged ||
-      !this.editableComposer() ||
-      this.state.composer.length ||
-      this.state.composerImages.length ||
-      this.state.imageIntakePending ||
-      !inboxInputEditable(staged.input)
-    )
-      return;
-    this.clearComposer();
-    const remaining = { ...this.state.inboxRetrieved };
-    delete remaining[id];
-    this.update({
-      inboxRetrieved: remaining,
-      composerFocusRequest: {
-        sessionId: id,
-        sequence: (this.state.composerFocusRequest?.sequence ?? 0) + 1,
-      },
-      composer: staged.input.parts
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n"),
-      composerImages: restoredImages(staged.input.parts, id, this.api),
-    });
-  }
-  private async mutateInbox(action: AppAction) {
-    const state = this.state,
-      id = state.sessionId;
-    const take = action.type === "TakeInboxInput";
-    const resume = action.type === "ResumeInboxInput";
-    const method = resume
-      ? "inbox.resume"
-      : action.type === "RemoveInboxInput" || take
-        ? "inbox.remove"
-        : "inbox.update";
-    const itemId = String(action.itemId),
-      inboxId = action.inboxId;
-    const key = inboxItemKey(id ?? "", inboxId, itemId);
-    const item = [...state.transcript.queue, ...state.transcript.steer].find(
-      (entry) => entry.id === itemId,
-    );
-    const prior = state.inboxMutations?.[key];
-    if (
-      !id ||
-      state.sessions.find((session) => session.id === id)?.archived ||
-      !this.editableComposer() ||
-      !hostReadiness(state).ready ||
-      !state.capabilities?.methods.includes(method) ||
-      state.historyMutationPending ||
-      state.retryPending ||
-      state.isCreatingSession ||
-      state.compactInflight ||
-      !inboxId ||
-      inboxId !== state.transcript.inboxId ||
-      !item ||
-      item.inboxId !== inboxId ||
-      item.claimed ||
-      !Number.isSafeInteger(action.expectedRevision) ||
-      action.expectedRevision !== item.revision ||
-      inboxMutationBusy(prior?.status)
-    )
-      throw Error(t("composer.inbox.stale"));
-    // [!important] Preserve pause and the existing queue/composer designs: only
-    // an explicit witnessed resume may claim pending bytes; never copy or resend them.
-    if (resume) {
-      const oldest = [
-        ...state.transcript.queue,
-        ...state.transcript.steer,
-      ].sort((a, b) => Number(a.id) - Number(b.id))[0];
-      if (
-        !state.sessions.some((session) => session.id === id) ||
-        state.sessionAttachingId ||
-        state.inboxPending ||
-        item.sessionID !== id ||
-        oldest?.id !== itemId ||
-        !Number.isSafeInteger(Number(itemId)) ||
-        Number(itemId) < 0 ||
-        !state.transcript.inboxPaused ||
-        state.transcript.inboxActive ||
-        state.transcript.sessionStatus !== "idle" ||
-        state.retryOperationId ||
-        sessionInboxMutationBusy(state.inboxMutations, id)
-      )
-        throw Error(
-          t(
-            state.retryOperationId
-              ? "composer.inbox.resumeRetry"
-              : "composer.inbox.stale",
-          ),
-        );
-    }
-    if (
-      take &&
-      (state.composer.length ||
-        state.composerImages.length ||
-        state.imageIntakePending ||
-        state.inboxRetrieved?.[id ?? ""] ||
-        [...this.inboxEdits.values()].some(
-          (request) => request.sessionId === id && request.take,
-        ) ||
-        !item?.input ||
-        !inboxInputEditable(item.input))
-    )
-      throw Error(t("composer.inbox.takeUnavailable"));
-    // Idle steer stays on the next turn and still consumes a revision. Refuse
-    // it here so a queued row cannot report a force-send that did not happen.
-    if (
-      !resume &&
-      action.mode === "steer" &&
-      (!state.transcript.inboxActive || item.mode !== "queue")
-    )
-      throw Error(t("composer.inbox.forceSendUnavailable"));
-    const params = {
-      operation_id: crypto.randomUUID(),
-      expected_inbox_id: inboxId,
-      item_id: Number(itemId),
-      expected_revision: action.expectedRevision,
-      ...(!resume && action.input ? { input: action.input } : {}),
-      ...(!resume && action.mode ? { mode: action.mode } : {}),
-    };
-    const cycle = this.lifecycle,
-      route = this.composerRoute;
-    this.inboxEdits.set(params.operation_id, {
-      key,
-      sessionId: id,
-      inboxId,
-      method,
-      route,
-      expectedRevision: action.expectedRevision,
-      take,
-      epoch: this.draftEpoch,
-    });
-    const setStatus = (status: string, error?: string) =>
-      this.update({
-        inboxMutations: {
-          ...this.state.inboxMutations,
-          [key]: {
-            operationId: params.operation_id,
-            status,
-            error,
-            expectedRevision: action.expectedRevision,
-          },
-        },
-      });
-    setStatus("pending");
-    const current = () =>
-      cycle === this.lifecycle &&
-      route === this.composerRoute &&
-      id === this.state.sessionId;
-    try {
-      if (!resume && action.input) {
-        const input = await uploadInputImages(
-          this.api,
-          id,
-          action.input,
-          state.capabilities?.limits ?? {},
-          current,
-        );
-        if (!input || !current()) {
-          this.inboxEdits.delete(params.operation_id);
-          return;
-        }
-        const transformed = await this.plugins.preprocess(
-          input as PluginInput,
-          params.operation_id,
-          id,
-          current,
-        );
-        if (!transformed || !current()) {
-          this.inboxEdits.delete(params.operation_id);
-          setStatus("cancelled");
-          return;
-        }
-        params.input = transformed;
-      }
-      const receipt = await this.call<NativeOperation>(method, params, id);
-      if (cycle !== this.lifecycle) return;
-      this.reconcileSubmission(receipt);
-    } catch (error) {
-      if (cycle !== this.lifecycle || !this.inboxEdits.has(params.operation_id))
-        return;
-      if (error instanceof CommandError && error.outcomeUnknown) {
-        setStatus("unknown", t("composer.inbox.mutationUnknown"));
-        if (current()) this.toast(t("composer.inbox.mutationUnknown"), "error");
-        await this.observeInboxEdit(params.operation_id);
-        return;
-      }
-      this.plugins.forget(params.operation_id);
-      this.inboxEdits.delete(params.operation_id);
-      const message = t("composer.inbox.mutationFailed", {
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      setStatus("failed", message);
-      if (current()) this.toast(message, "error");
-    }
-  }
-  private async submitInbox(mode: "queue" | "steer") {
-    const state = this.state;
-    const id = state.sessionId;
-    const method = mode === "queue" ? "turn.queue" : "turn.steer";
-    const selected = state.sessions.find((item) => item.id === id);
-    if (
-      !id ||
-      !this.editableComposer() ||
-      state.sessionTransportRecovery ||
-      selected?.archived ||
-      !state.capabilities?.methods.includes(method) ||
-      this.inboxRequests.has(id) ||
-      state.isCreatingSession ||
-      state.modelSelectionPending ||
-      state.modeSelectionPending ||
-      state.imageIntakePending ||
-      state.historyMutationPending ||
-      state.inboxPending ||
-      state.retryPending ||
-      state.compactInflight
-    )
-      throw Error(t("composer.inbox.unavailable"));
-    if (!hostReadiness(state).ready) {
-      this.update({
-        popup: {
-          type: "remoteConnect",
-          projectId: hostReadiness(this.state).projectId,
-        },
-      });
-      throw Error(t("host.readiness.unavailable"));
-    }
-    const text = state.composer;
-    let images = [...state.composerImages];
-    if (!text.trim() && !images.length) return;
-    if (images.length && state.capabilities?.features.image_data !== true)
-      throw Error(t("composer.images.unsupported"));
-    if (parseSlash(text)) throw Error(t("composer.inbox.unavailable"));
-    if (
-      !turnFitsBudget(
-        text,
-        images,
-        state.capabilities?.limits.command_bytes ?? 1024 * 1024,
-      )
-    )
-      throw Error(t("composer.images.tooLarge"));
-    const operationId = crypto.randomUUID();
-    const cycle = this.lifecycle;
-    const route = this.composerRoute;
-    this.inboxRequests.set(id, {
-      operationId,
-      method,
-      text,
-      imageIds: images.map((image) => image.id),
-      epoch: this.draftEpoch,
-      route,
-    });
-    this.update({ inboxPending: true });
-    const current = () =>
-      cycle === this.lifecycle &&
-      route === this.composerRoute &&
-      id === this.state.sessionId;
-    try {
-      const prepared = await uploadDraftImages(
-        this.api,
-        id,
-        images,
-        state.capabilities?.limits ?? {},
-        () =>
-          current() &&
-          this.state.composer === text &&
-          this.state.composerImages.length === images.length &&
-          this.state.composerImages.every(
-            (image, index) => image.id === images[index].id,
-          ),
-      );
-      if (
-        !prepared ||
-        !current() ||
-        this.state.composer !== text ||
-        this.state.composerImages.length !== images.length ||
-        !this.state.composerImages.every(
-          (image, index) => image.id === images[index].id,
-        )
-      ) {
-        if (this.inboxRequests.get(id)?.operationId === operationId)
-          this.inboxRequests.delete(id);
-        this.update({
-          inboxPending: this.inboxRequests.has(this.state.sessionId ?? ""),
-        });
-        return;
-      }
-      images = prepared;
-      const input = await this.plugins.preprocess(
-        { parts: draftParts(text, images) },
-        operationId,
-        id,
-        () =>
-          current() &&
-          this.state.composer === text &&
-          sameImageIds(
-            this.state.composerImages,
-            images.map((image) => image.id),
-          ),
-      );
-      if (!input || !current()) {
-        this.inboxRequests.delete(id);
-        this.update({
-          inboxPending: this.inboxRequests.has(this.state.sessionId ?? ""),
-        });
-        return;
-      }
-      const receipt = await this.call<NativeOperation>(
-        method,
-        {
-          operation_id: operationId,
-          input,
-        },
-        id,
-      );
-      if (cycle !== this.lifecycle) return;
-      this.reconcileSubmission(receipt);
-      if (
-        current() &&
-        receipt.id === operationId &&
-        receipt.session_id === id &&
-        receipt.method === method &&
-        receipt.status === "completed"
-      )
-        return { status: "completed" as const, sessionId: id };
-    } catch (error) {
-      if (cycle !== this.lifecycle) return;
-      if (error instanceof CommandError && error.outcomeUnknown) {
-        if (current()) this.toast(t("composer.inbox.unknown"), "error");
-        // Observe the same identity once. Neither disconnect nor missing receipt
-        // permits replaying an inbox mutation or constructing local queue state.
-        try {
-          const receipt = await this.call<NativeOperation>(
-            "turn.get",
-            { operation_id: operationId },
-            id,
-          );
-          if (cycle !== this.lifecycle) return;
-          const accepted =
-            current() &&
-            receipt.id === operationId &&
-            receipt.session_id === id &&
-            receipt.method === method &&
-            receipt.status === "completed";
-          this.reconcileSubmission(receipt);
-          if (accepted) return { status: "completed" as const, sessionId: id };
-        } catch {
-          /* A later terminal receipt resolves uncertain admission. */
-        }
-        return;
-      }
-      this.plugins.forget(operationId);
-      if (this.inboxRequests.get(id)?.operationId === operationId)
-        this.inboxRequests.delete(id);
-      if (current()) {
-        this.update({ inboxPending: false });
-        const reason = error instanceof Error ? error.message : String(error);
-        this.toast(t("composer.inbox.failed", { reason }), "error");
-      }
-    }
-  }
-  private waitingSubmit = false;
-  private async submit() {
-    if (this.waitingSubmit) return;
-    if (
-      this.state.modelSelectionPending ||
-      this.state.modeSelectionPending ||
-      this.state.imageIntakePending ||
-      this.state.historyMutationPending ||
-      this.state.retryPending ||
-      this.state.inboxPending
-    )
-      throw Error(t("composer.mode.unavailable"));
-    if (!this.editableComposer() || this.state.sessionAttachingId)
-      throw Error(t("composer.mode.unavailable"));
-    if (this.state.sessionTransportRecovery)
-      throw new CommandError("disconnected", t("session.transport.notSent"), true);
-    const slash = parseSlash(this.state.composer);
-    if (slash) {
-      if (slash.kind === "unknown")
-        throw Error(t("composer.slash.unknown", { name: slash.name }));
-      if (this.state.composerImages.length)
-        throw Error(t("composer.slash.images"));
-      return this.compact(slash.instruction, this.state.composer);
-    }
-    if (
-      (!this.state.composer.trim() && !this.state.composerImages.length) ||
-      this.state.isCreatingSession
-    )
-      return;
-    if (this.state.compactInflight)
-      throw Error(t("composer.compact.unavailable"));
-    if (!this.state.sessionId && this.uncertainCreation)
-      throw Error(
-        "会话创建结果未知。请刷新会话列表并选择已创建的会话；确认后可显式新建会话。",
-      );
-    const stopping = this.interruptFence;
-    // Capture the Send intent before yielding. A navigation, draft edit or
-    // authority change cancels this continuation; it never submits a new draft.
-    if (stopping && stopping.sessionId === this.state.sessionId) {
-      const intent = {
-        session: this.state.sessionId,
-        cycle: this.lifecycle,
-        route: this.composerRoute,
-        epoch: this.draftEpoch,
-        text: this.state.composer,
-        images: [...this.state.composerImages],
-      };
-      this.waitingSubmit = true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const settled = await Promise.race([
-          stopping.settled.then(() => true),
-          new Promise<false>((resolve) => {
-            timer = setTimeout(() => resolve(false), 10_000);
-          }),
-        ]);
-        if (
-          intent.session !== this.state.sessionId ||
-          intent.cycle !== this.lifecycle ||
-          intent.route !== this.composerRoute ||
-          intent.epoch !== this.draftEpoch ||
-          intent.text !== this.state.composer ||
-          !sameImageIds(
-            this.state.composerImages,
-            intent.images.map((image) => image.id),
-          )
-        )
-          return;
-        if (
-          !settled ||
-          this.interruptFence === stopping ||
-          this.state.transcript.sessionStatus === "busy"
-        ) {
-          this.toast(t("composer.stopPending"));
-          return;
-        }
-      } finally {
-        clearTimeout(timer);
-        this.waitingSubmit = false;
-      }
-    }
-    const cycle = this.lifecycle;
-    const host = hostReadiness(this.state);
-    if (!host.ready) {
-      this.update({
-        popup: {
-          type: "remoteConnect",
-          projectId: hostReadiness(this.state).projectId,
-        },
-      });
-      throw Error(t("host.readiness.unavailable"));
-    }
-    const text = this.state.composer;
-    let images = [...this.state.composerImages];
-    const epoch = this.draftEpoch;
-    let route = this.composerRoute;
-    const explicitModel = this.state.draftModel
-      ? {
-          provider_id: this.state.draftModel.providerId,
-          model: this.state.draftModel.id,
-          variant: this.state.draftModel.variant ?? null,
-        }
-      : null;
-    const agentName = this.state.draftAgent,
-      modeName = this.state.draftMode;
-    const selectedAgent = this.state.sessionId
-      ? undefined
-      : this.draftAgentRow(agentName);
-    const hasMode = (agent?: AgentInfo) =>
-      agent?.modes.some(
-        (mode) => mode.name === modeName && mode.role !== "sub_agent",
-      );
-    if (!this.state.sessionId && !hasMode(selectedAgent))
-      throw Error(t("composer.mode.empty"));
-    if (
-      !turnFitsBudget(
-        text,
-        images,
-        this.state.capabilities?.limits.command_bytes ?? 1024 * 1024,
-      )
-    )
-      throw Error(t("composer.images.tooLarge"));
-    const opId = crypto.randomUUID();
-    let id = this.state.sessionId;
-    let submitted = false;
-    let admission:
-      | {
-          operationId: string;
-          text: string;
-          imageIds: string[];
-          epoch: number;
-          route: number;
-          status?: NativeOperation["status"];
-        }
-      | undefined;
-
-    // Preview is independent of draft object URLs; failed admission keeps the draft.
-    const optimisticBlock = {
-      ...createBlock(
-        id || "draft",
-        `user-optimistic-${opId}`,
-        "text",
-        "text",
-        "user",
-      ),
-      payload: {
-        text,
-        mime: "text/markdown",
-        formatHint: "markdown",
-        attachments: images.map((image) => ({
-          partId: image.id,
-          name: image.name,
-          mime: image.mediaType,
-          url: image.data
-            ? inlineImage(image.mediaType, image.data)
-            : image.previewUrl,
-        })),
-        structured: null,
-        content: [],
-        outputPaths: [],
-        providerMetadata: null,
-      },
-      temporary: true,
-      submissionStatus: "submitting" as const,
-      operationId: opId,
-      stream: "complete",
-    };
-
-    this.update({
-      isCreatingSession: true,
-      transcript: {
-        ...this.state.transcript,
-        blocks: [...this.state.transcript.blocks, optimisticBlock],
-        stickToBottom: true,
-      },
-    });
-
-    try {
-      if (!id) {
-        const flavor = this.draftFlavor();
-        const browser = !!flavor;
-        const project = browser ? null : this.state.draftWorkspace.projectId;
-        const conversationId = browser
-          ? (this.draftConversationId ??= crypto.randomUUID())
-          : null;
-        if (conversationId) {
-          await this.connectBrowserConversation(conversationId, true);
-        } else if (!project) throw Error(t("browserHost.projectRequired"));
-        if (
-          cycle !== this.lifecycle ||
-          route !== this.composerRoute ||
-          epoch !== this.draftEpoch ||
-          this.state.sessionId !== null ||
-          flavor !== this.draftFlavor() ||
-          (browser && conversationId !== this.draftConversationId) ||
-          project !==
-            (this.draftFlavor() ? null : this.state.draftWorkspace.projectId)
-        )
-          return;
-        const currentAgent = this.draftAgentRow(agentName);
-        if (!hostReadiness(this.state).ready)
-          throw Error(t("host.readiness.unavailable"));
-        if (
-          !hasMode(currentAgent) ||
-          currentAgent?.component !== selectedAgent?.component
-        )
-          throw Error(t("composer.mode.empty"));
-        const component = selectedAgent?.component;
-        if (typeof component !== "string" || !component)
-          throw Error("项目组件目录尚未就绪，请重新连接工作区桥接");
-        const session = await this.call<NativeSession>(
-          "session.create",
-          {
-            project_id: project,
-            ...(browser ? { conversation_id: conversationId } : {}),
-            client_tools: this.toolDefinitions(),
-            component,
-            agent: agentName,
-            mode: modeName,
-            ...(explicitModel ? { model_selection: explicitModel } : {}),
-            operation_id: crypto.randomUUID(),
-          },
-          undefined,
-        );
-        if (
-          cycle !== this.lifecycle ||
-          route !== this.composerRoute ||
-          epoch !== this.draftEpoch ||
-          this.state.sessionId !== null
-        )
-          return;
-        id = session.id;
-        this.upsert(session);
-        const attachment = this.attaching + 1;
-        try {
-          await this.attach(id, true, false, true);
-        } finally {
-          // Attachment commits a new composer route before runtime activation.
-          // A rejected activation still belongs to this draft; navigation does not.
-          if (
-            cycle === this.lifecycle &&
-            epoch === this.draftEpoch &&
-            id === this.state.sessionId &&
-            attachment === this.attaching
-          )
-            route = this.composerRoute;
-        }
-      }
-      if (
-        cycle !== this.lifecycle ||
-        route !== this.composerRoute ||
-        id !== this.state.sessionId ||
-        epoch !== this.draftEpoch
-      )
-        return;
-      const prepared = await uploadDraftImages(
-        this.api,
-        id,
-        images,
-        this.state.capabilities?.limits ?? {},
-        () =>
-          cycle === this.lifecycle &&
-          route === this.composerRoute &&
-          id === this.state.sessionId &&
-          epoch === this.draftEpoch &&
-          this.state.composer === text &&
-          this.state.composerImages.length === images.length &&
-          this.state.composerImages.every(
-            (image, index) => image.id === images[index].id,
-          ),
-      );
-      if (
-        !prepared ||
-        cycle !== this.lifecycle ||
-        route !== this.composerRoute ||
-        id !== this.state.sessionId ||
-        epoch !== this.draftEpoch ||
-        this.state.composer !== text ||
-        this.state.composerImages.length !== images.length ||
-        !this.state.composerImages.every(
-          (image, index) => image.id === images[index].id,
-        )
-      ) {
-        if (
-          cycle === this.lifecycle &&
-          route === this.composerRoute &&
-          id === this.state.sessionId
-        )
-          this.update({
-            isCreatingSession: false,
-            transcript: {
-              ...this.state.transcript,
-              blocks: this.state.transcript.blocks.filter(
-                (block) => block.operationId !== opId,
-              ),
-            },
-          });
-        return;
-      }
-      images = prepared;
-      const input = await this.plugins.preprocess(
-        { parts: draftParts(text, images) },
-        opId,
-        id,
-        () =>
-          cycle === this.lifecycle &&
-          route === this.composerRoute &&
-          epoch === this.draftEpoch &&
-          id === this.state.sessionId &&
-          this.state.composer === text &&
-          sameImageIds(
-            this.state.composerImages,
-            images.map((image) => image.id),
-          ),
-      );
-      if (!input) {
-        if (
-          cycle === this.lifecycle &&
-          route === this.composerRoute &&
-          id === this.state.sessionId
-        )
-          this.update({
-            transcript: {
-              ...this.state.transcript,
-              blocks: this.state.transcript.blocks.filter(
-                (block) => block.operationId !== opId,
-              ),
-            },
-          });
-        return;
-      }
-      admission = {
-        operationId: opId,
-        text,
-        imageIds: images.map((image) => image.id),
-        epoch,
-        route,
-      };
-      this.unknownSubmissions.set(id, admission);
-      submitted = true;
-      const receipt = await this.call<NativeOperation>(
-        "turn.queue",
-        {
-          input,
-          operation_id: opId,
-          activate_if_idle: true,
-        },
-        id,
-      );
-      admission.status = receipt.status;
-      if (!OPEN_RECEIPT.has(receipt.status)) this.plugins.forget(opId);
-      if (FAILED_RECEIPT.has(receipt.status)) {
-        this.reconcileSubmission(receipt);
-        return;
-      }
-      if (receipt.status !== "completed") {
-        admission.status = undefined;
-        throw new CommandError(
-          "outcome_unknown",
-          "Awaiting terminal input admission receipt",
-          true,
-          true,
-        );
-      }
-      if (this.unknownSubmissions.get(id)?.operationId === opId)
-        this.unknownSubmissions.delete(id);
-      if (
-        cycle !== this.lifecycle ||
-        route !== this.composerRoute ||
-        id !== this.state.sessionId ||
-        epoch !== this.draftEpoch
-      )
-        return;
-      if (
-        this.state.composer === text &&
-        this.state.composerImages.length === images.length &&
-        this.state.composerImages.every(
-          (image, index) => image.id === images[index].id,
-        )
-      )
-        this.clearComposer();
-      if (
-        receipt.id === opId &&
-        receipt.session_id === id &&
-        receipt.method === "turn.queue"
-      ) {
-        this.update({
-          transcript: {
-            ...this.state.transcript,
-            blocks: this.state.transcript.blocks.map((block) =>
-              block.temporary &&
-              block.role === "user" && isDirectUserSource(block.payload.source) &&
-              block.operationId === opId
-                ? { ...block, submissionStatus: "admitted" as const }
-                : block,
-            ),
-          },
-        });
-        return { status: "completed" as const, sessionId: id };
-      }
-    } catch (error) {
-      // A terminal turn event can arrive before its command result. Losing that
-      // result cannot make an already observed durable admission unknown again.
-      if (submitted && admission?.status && admission.status !== "unknown") {
-        if (id && this.unknownSubmissions.get(id)?.operationId === opId)
-          this.unknownSubmissions.delete(id);
-        traceEvent("input.admission", {
-          sessionId: id ?? undefined,
-          operationId: opId,
-          outcome: ["accepted", "running", "completed"].includes(
-            admission.status,
-          )
-            ? "succeeded"
-            : "failed",
-          code: admission.status,
-        });
-        return;
-      }
-      if (
-        submitted &&
-        id &&
-        error instanceof CommandError &&
-        error.outcomeUnknown &&
-        cycle === this.lifecycle
-      ) {
-        if (admission) this.unknownSubmissions.set(id, admission);
-        if (route === this.composerRoute && id === this.state.sessionId) {
-          this.update({
-            isCreatingSession: true,
-            transcript: {
-              ...this.state.transcript,
-              blocks: this.state.transcript.blocks.map((block) =>
-                block.temporary &&
-                block.role === "user" && isDirectUserSource(block.payload.source) &&
-                block.operationId === opId
-                  ? { ...block, submissionStatus: "unknown" as const }
-                  : block,
-              ),
-            },
-          });
-          this.toast(t("composer.submit.unknown"), "error");
-        }
-        try {
-          const receipt = await this.call<NativeOperation>(
-            "turn.get",
-            { operation_id: opId },
-            id,
-          );
-          const accepted =
-            cycle === this.lifecycle &&
-            route === this.composerRoute &&
-            id === this.state.sessionId &&
-            receipt.id === opId &&
-            receipt.session_id === id &&
-            receipt.method === "turn.queue" &&
-            receipt.status === "completed";
-          if (cycle === this.lifecycle) this.reconcileSubmission(receipt);
-          if (accepted) return { status: "completed" as const, sessionId: id };
-        } catch {
-          /* Missing/unknown receipt is not evidence of failed admission. */
-        }
-        return;
-      }
-      this.plugins.forget(opId);
-      if (id && this.unknownSubmissions.get(id)?.operationId === opId)
-        this.unknownSubmissions.delete(id);
-      let feedbackPublished = false;
-      if (
-        cycle === this.lifecycle &&
-        route === this.composerRoute &&
-        epoch === this.draftEpoch &&
-        (id === this.state.sessionId || (!id && !this.state.sessionId))
-      ) {
-        const reason =
-          error instanceof CommandError
-            ? failureText(error)
-            : error instanceof Error
-              ? error.message
-              : String(error);
-        // A rejected command is not a failed model response. Only a terminal
-        // operation receipt can create retryable conversation feedback.
-        this.update({
-          isCreatingSession: false,
-          transcript: {
-            ...this.state.transcript,
-            blocks: this.state.transcript.blocks.filter(
-              (block) =>
-                !(
-                  block.temporary &&
-                  block.role === "user" && isDirectUserSource(block.payload.source) &&
-                  block.operationId === opId
-                ),
-            ),
-          },
-        });
-        this.toast(t("composer.submit.failed", { reason }), "error");
-        feedbackPublished = true;
-      }
-      if (
-        !id &&
-        cycle === this.lifecycle &&
-        error instanceof CommandError &&
-        error.outcomeUnknown
-      ) {
-        this.uncertainCreation = true;
-        try {
-          const result = await this.call<NativeSessionList>(
-            "session.list",
-            {},
-            undefined,
-          );
-          if (cycle === this.lifecycle) {
-            this.update({
-              sessions: result.items
-                .filter((session) => !session.archived)
-                .map(sessionView),
-            });
-            this.reportUnavailableSessions(result.unavailable);
-          }
-        } catch {
-          /* Leave creation blocked until an explicit user decision. */
-        }
-        throw new CommandError(
-          error.code,
-          "会话创建结果未知。请检查会话列表并选择已创建的会话；确认后可显式新建会话。",
-          error.retryable,
-          true,
-        );
-      }
-      // The active-route rejection was already reported with its error severity;
-      // dispatch's generic catch must not immediately replace that feedback.
-      if (!feedbackPublished) throw error;
-    } finally {
-      if (cycle === this.lifecycle && route === this.composerRoute)
-        this.update({
-          isCreatingSession: !!id && this.unknownSubmissions.has(id),
-        });
-    }
-  }
-  private newChat(activateBrowser = true) {
+  private newChat(activateBrowser = true): Promise<void> | void {
+    if (this.state.pendingSessionCreation) return;
     this.draftAgentExplicit = false;
     this.draftModeExplicit = false;
     this.update({ draftModel: null, draftAgentComponent: undefined });
@@ -5976,16 +3270,15 @@ export class AppStore {
       statistics: null,
       isCreatingSession: false,
     });
-    this.resetPermissions();
-    this.childRead++;
-    this.childrenRead++;
+    this.permissions.reset();
+    this.details.bumpAllReads();
     this.update({
       childList: null,
       childListError: null,
       childListLoading: false,
     });
+    this.imageFallbacks.clearAll();
     this.clientTools.reset();
-    this.uncertainCreation = false;
     this.subscription = null;
     this.attaching++;
     this.stopSessionSocket();
@@ -5996,6 +3289,8 @@ export class AppStore {
       transcript: createTranscript(),
       policy: null,
       history: null,
+      historyAvailable: null,
+      travelFailure: null,
       popup: { type: "none" },
       menuSession: null,
     });
@@ -6004,18 +3299,193 @@ export class AppStore {
     void this.refreshDraftDefaults();
     if (
       activateBrowser &&
-      !!this.draftFlavor() &&
+      !!this.host.draftFlavor() &&
       this.state.authSession?.authenticated
     ) {
-      this.draftConversationId = crypto.randomUUID();
-      return this.connectBrowserConversation(
-        this.draftConversationId,
+      const draftId = crypto.randomUUID();
+      this.host.setDraftConversationId(draftId);
+      return this.host.connectBrowserConversation(
+        draftId,
         true,
       ).catch((error) => this.toast(String(error)));
     }
   }
+  private popupDispatchContext() {
+    return {
+      getState: () => this.state,
+      update: (value: Partial<AppState>) => this.update(value),
+      getApi: () => this.api,
+      getLifecycle: () => this.lifecycle,
+      getSubscription: () => this.subscription,
+      hasSessionWatch: () => !!this.sessionWatch,
+      hostScope: () => this.host.hostScope(),
+      bumpHostAttempt: () => {
+        this.host.bumpAttempt();
+      },
+      bumpChildRead: () => {
+        this.details.bumpChildRead();
+      },
+      call: <T = any>(
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string,
+      ) => this.call<T>(method, params, sessionId),
+      upsert: (session: NativeSession) => this.upsert(session),
+      newChat: (activateBrowser?: boolean) => this.newChat(activateBrowser),
+      forgetSession: (id: string) => this.forgetSession(id),
+      refreshDraftDefaults: () => this.refreshDraftDefaults(),
+      compact: (instruction: string) => this.compaction.compact(instruction),
+      toast: (text: string, kind?: string) => this.toast(text, kind),
+      dispatch: (action: AppAction) => this.dispatch(action),
+    };
+  }
+  connectHost(
+    projectId: string,
+    requestedEndpoint?: string,
+    pairingToken?: string,
+    transport?: "relay" | "grpc",
+    trigger?: HostLifecycleTrigger,
+    restoreSession?: boolean,
+    automatic?: boolean,
+  ) {
+    return this.host.connectHost(
+      projectId,
+      requestedEndpoint,
+      pairingToken,
+      transport,
+      trigger,
+      restoreSession,
+      automatic,
+    );
+  }
+  hostReadyFor(projectId: string) {
+    return this.host.hostReadyFor(projectId);
+  }
+  loadHostCatalog(projectId: string) {
+    return this.host.loadHostCatalog(projectId);
+  }
+  resumeProject(
+    projectId: string,
+    trigger: HostLifecycleTrigger,
+    restoreSession?: boolean,
+  ) {
+    return this.host.resumeProject(projectId, trigger, restoreSession);
+  }
+  compactLifecycle(sessionId: string, lifecycle: CompactLifecycle) {
+    return this.compaction.compactLifecycle(sessionId, lifecycle);
+  }
+  hydrateExecution(event: NativeEvent) {
+    return this.details.hydrateExecution(event);
+  }
+  reconcileSubmission(receipt: NativeOperation) {
+    return this.inboxTurn.reconcileSubmission(receipt);
+  }
+  submit() {
+    return this.inboxTurn.submit();
+  }
+  private secondaryDispatchContext() {
+    return {
+      getState: () => this.state,
+      update: (value: Partial<AppState>) => this.update(value),
+      getApi: () => this.api,
+      getPlugins: () => this.plugins,
+      getLifecycle: () => this.lifecycle,
+      getAttaching: () => this.attaching,
+      getComposerRoute: () => this.composerRoute,
+      getDraftEpoch: () => this.draftEpoch,
+      bumpCatalogRead: () => ++this.catalogRead,
+      getCatalogRead: () => this.catalogRead,
+      getSubscription: () => this.subscription,
+      supports: (method: string) => this.supports(method),
+      editableComposer: () => this.editableComposer(),
+      clearComposer: () => this.clearComposer(),
+      toast: (text: string, kind?: string) => this.toast(text, kind),
+      call: <T = any>(
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string,
+      ) => this.call<T>(method, params, sessionId),
+      snapshot: (snapshot: NativeSnapshot) => this.snapshot(snapshot),
+      upsert: (session: NativeSession) => this.upsert(session),
+      attach: (sessionId: string) => this.attach(sessionId),
+      reloadHistory: (sessionId: string) => this.attach(sessionId, true, true),
+      newChat: (activateBrowser?: boolean) => this.newChat(activateBrowser),
+      configurationReceipt: (session: NativeSession) =>
+        this.configurationReceipt(session),
+      setMode: (mode: string, requestedAgent?: string, renderedRow?: AgentInfo) =>
+        this.setMode(mode, requestedAgent, renderedRow),
+      draftAgentRow: (name: string, renderedRow?: AgentInfo) =>
+        this.draftAgentRow(name, renderedRow),
+      selectDraftAgent: (row: AgentInfo, mode: string) =>
+        this.selectDraftAgent(row, mode),
+      applyDraftAgentDefaults: () => this.applyDraftAgentDefaults(),
+      refreshDraftDefaults: () => this.refreshDraftDefaults(),
+      refreshModelCatalog: () => this.refreshModelCatalog(),
+      hostScope: () => this.host.hostScope(),
+      hostReadyFor: (projectId: string) => this.host.hostReadyFor(projectId),
+      loadHostCatalog: (projectId: string) =>
+        this.host.loadHostCatalog(projectId),
+      resumeProject: (projectId: string, trigger: import("../client/api").HostLifecycleTrigger) =>
+        this.host.resumeProject(projectId, trigger),
+      getDraftFlavor: () => this.host.draftFlavor(),
+      getDraftConversationId: () => this.host.getDraftConversationId(),
+      setDraftConversationId: (id: string | null) =>
+        this.host.setDraftConversationId(id),
+      clearBrowserDraftState: () => this.host.clearBrowserDraftState(),
+      ensureDraftConversationId: () => this.host.ensureDraftConversationId(),
+      connectBrowserConversation: (id: string, draft?: boolean) =>
+        this.host.connectBrowserConversation(id, draft),
+      reconcileSubmission: (receipt: NativeOperation) =>
+        this.inboxTurn.reconcileSubmission(receipt),
+      hasRetryRequest: (sessionId: string) =>
+        this.inboxTurn.hasRetryRequest(sessionId),
+      setRetryRequest: (
+        sessionId: string,
+        entry: { operationId: string; route: number; history: string },
+      ) => this.inboxTurn.setRetryRequest(sessionId, entry),
+      deleteRetryRequest: (sessionId: string) =>
+        this.inboxTurn.deleteRetryRequest(sessionId),
+      applyTheme: (preference: AppState["theme"]) => this.applyTheme(preference),
+      syncAccountPreferencesPatch: (patch: {
+        theme?: AppState["theme"];
+        locale?: AppState["locale"];
+      }) => this.syncAccountPreferencesPatch(patch),
+      loadChildren: (append?: boolean) => this.details.loadChildren(append),
+      selectSessionTab: (mode: SessionViewMode, tab?: SessionPluginTab | null) =>
+        this.selectSessionTab(mode, tab),
+    };
+  }
   private approvedDocumentLeaves = new WeakSet<AppAction>();
+  private creationBlocks(action: AppAction) {
+    if (!this.state.pendingSessionCreation) return false;
+    switch (action.type) {
+      case "Attach":
+      case "NewChat":
+      case "SelectSearchSession":
+      case "CreateSessionInProject":
+      case "SelectKnownProject":
+      case "SelectDraftWorkspace":
+      case "Navigate":
+      case "RouteChanged":
+      case "OpenDashboard":
+      case "CloseDashboard":
+      case "OpenPlugins":
+      case "OpenPluginsPage":
+      case "OpenPlugin":
+      case "ClosePluginPage":
+      case "OpenSubAgentDetail":
+      case "SelectViewTab":
+      case "SelectPluginTab":
+      case "Reconnect":
+      case "SetComposer":
+      case "PasteComposerImages":
+        return true;
+      default:
+        return false;
+    }
+  }
   async dispatch(action: AppAction): Promise<any> {
+    if (this.creationBlocks(action)) return;
     const bypass = this.approvedDocumentLeaves.delete(action);
     const leaveSelector = bypass
       ? undefined
@@ -6046,128 +3516,75 @@ export class AppStore {
       synchronous = false;
       if (!allowed) return;
     }
-    const value = action.value;
+    if (this.creationBlocks(action)) return;
     const state = this.state;
     try {
+      const secondary = await handleSecondaryDispatch(
+        this.secondaryDispatchContext(),
+        action,
+      );
+      if (secondary.handled) {
+        if (secondary.mutateTranscript)
+          this.update({ transcript: { ...this.state.transcript } });
+        return secondary.result;
+      }
+      if (await handlePopupDispatch(this.popupDispatchContext(), action))
+        return;
       switch (action.type) {
-        case "SettingsRequest": {
-          const allowed = [
-            "settings.get",
-            "settings.set",
-            "project.settings.get",
-            "project.settings.set",
-            "session.settings.get",
-            "session.settings.set",
-            "project.references.get",
-            "project.references.set",
-            "session.references.refresh",
-            "provider.list",
-            "provider.get",
-            "provider.set",
-            "provider.delete",
-            "provider.discover",
-          ];
-          if (!allowed.includes(action.method))
-            throw Error("Unsupported settings operation");
-          const owner = this.state.authSession?.principal?.owner;
-          const cycle = this.lifecycle;
-          const api = this.api;
-          const result = await api.request(
-            action.method,
-            action.params ?? {},
-            action.sessionId,
-          );
-          if (
-            owner !== this.state.authSession?.principal?.owner ||
-            cycle !== this.lifecycle ||
-            api !== this.api
-          )
-            throw Error("Settings owner changed during request");
-          if (
-            ["settings.set", "project.settings.set"].includes(action.method)
-          ) {
-            const saved = result as SettingsSnapshot;
-            if (action.method === "settings.set") {
-              this.update({
-                userSessionDefaults: saved.effective ?? null,
-                projectSessionDefaults: null,
-              });
-            } else if (
-              action.method === "project.settings.set" &&
-              typeof action.params?.project_id === "string"
-            ) {
-              const targetProjectId = action.params.project_id;
-              const prevFuel =
-                this.state.projectSessionDefaults?.projectId === targetProjectId
-                  ? this.state.projectSessionDefaults?.effective.agent_wasm_fuel
-                  : undefined;
-              const fuelChanged =
-                saved.effective?.agent_wasm_fuel !== prevFuel;
-              if (targetProjectId === this.state.draftWorkspace.projectId) {
-                this.update({
-                  projectSessionDefaults: saved.effective
-                    ? {
-                        projectId: targetProjectId,
-                        effective: saved.effective,
-                      }
-                    : null,
-                });
-              }
-              if (
-                this.hostReadyFor(targetProjectId) &&
-                (fuelChanged || !!this.state.hostConnection?.catalogError)
-              ) {
-                void this.loadHostCatalog(targetProjectId);
-              }
-            }
-            this.applyDraftAgentDefaults();
-            await this.refreshDraftDefaults();
-          }
-          if (
-            ["provider.set", "provider.delete", "provider.discover"].includes(
-              action.method,
-            )
-          ) {
-            try {
-              await this.refreshModelCatalog();
-              if (cycle === this.lifecycle && api === this.api)
-                await this.refreshDraftDefaults();
-            } catch (failure) {
-              if (owner === this.state.authSession?.principal?.owner)
-                this.toast(
-                  t("ownerSettings.catalogRefreshFailed", {
-                    reason:
-                      failure instanceof Error
-                        ? failure.message
-                        : String(failure),
-                  }),
-                );
-            }
-          }
-          return result;
-        }
         case "ReplyRoundLimit":
           return await this.roundLimits.reply(
             action.requestId,
             action.decision,
           );
         case "ReplyPermissionProposal":
-          return await this.replyProposal(
+          return await this.permissions.replyProposal(
             action.proposalId,
             action.accept === true,
           );
         case "ReplyPermission":
-          return await this.replyPermission(action.requestId, action.decision);
+          return await this.permissions.reply(
+            action.requestId,
+            action.decision,
+            action.userReason,
+          );
         case "RefreshPermissions":
-          return await this.refreshPermissions();
+          return await this.permissions.refresh();
+        case "FocusPermissionPanel":
+          this.update({
+            page: "conversation",
+            viewMode: "chat",
+            sessionPluginTab: null,
+            focusedPermissionKey: action.requestKey ?? "__panel__",
+            ...(state.popup.type === "subagentDetail"
+              ? { popup: { type: "none" } }
+              : {}),
+          });
+          return;
+        case "LoadChildPermission":
+          return await this.details.loadChildPermission(action.childId);
+        case "SaveChildPermission":
+          return await this.details.saveChildPermission(
+            action.childId,
+            action.expectedRevision,
+            action.overrides,
+            action.revokeGrantIds,
+          );
         case "OpenSubAgentDetail":
-          return await this.loadChild(String(value ?? ""), false, true);
+          return await this.details.loadChild(
+            String(action.value ?? ""),
+            false,
+            true,
+          );
         case "RefreshSubAgentDetail":
-          return await this.loadChild(String(state.popup.childId ?? ""));
+          return state.popup.type === "subagentDetail"
+            ? await this.details.loadChild(state.popup.childId)
+            : undefined;
         case "LoadEarlierChildMessages":
-          return await this.loadChild(String(state.popup.childId ?? ""), true);
+          return state.popup.type === "subagentDetail"
+            ? await this.details.loadChild(state.popup.childId, true)
+            : undefined;
         case "LoadMoreChildren":
-          return await this.loadChildren(true);
+          return await this.details.loadChildren(true);
         case "TakeOverBrowserHost": {
           const id = state.sessionId;
           const owner = state.authSession?.principal?.owner;
@@ -6190,7 +3607,7 @@ export class AppStore {
           return await this.api.request(
             "audit.requests",
             action.selector,
-            action.sessionId ?? state.sessionId,
+            action.sessionId ?? state.sessionId ?? undefined,
           );
         case "ReadExecutionContent":
           return await this.api.request<NativeExecutionContentPage>(
@@ -6201,7 +3618,7 @@ export class AppStore {
               cursor: action.cursor ?? 0,
               max_bytes: action.maxBytes ?? 16384,
             },
-            action.sessionId ?? state.sessionId,
+            action.sessionId ?? state.sessionId ?? undefined,
           );
         case "ReadExecutionOutput":
           return await this.api.request(
@@ -6211,21 +3628,21 @@ export class AppStore {
               cursor: action.cursor ?? 0,
               max_bytes: action.maxBytes ?? 16384,
             },
-            action.sessionId ?? state.sessionId,
+            action.sessionId ?? state.sessionId ?? undefined,
           );
         case "CancelExecution":
           return await this.api.request(
             "executions.cancel",
             { execution_id: action.executionId },
-            action.sessionId ?? state.sessionId,
+            action.sessionId ?? state.sessionId ?? undefined,
           );
         case "GetPublicState": {
-          const view = await this.api.request(
+          const view = await this.api.request<AppState["publicState"]>(
             "state.get",
             {},
             state.sessionId ?? undefined,
           );
-          this.update({ publicState: view, publicStateOmitted: false });
+          this.update({ publicState: view ?? null, publicStateOmitted: false });
           return view;
         }
         case "CreateProject": {
@@ -6241,7 +3658,10 @@ export class AppStore {
                 { id: result.id, name: result.name, path: result.root },
               ],
             });
-            this.toast(`项目 ${result.name} 创建成功`, "info");
+            this.toast(
+              t("toast.projectCreated", { name: result.name }),
+              "info",
+            );
           }
           return result;
         }
@@ -6265,11 +3685,10 @@ export class AppStore {
             ],
           });
           try {
-            const descriptor = await this.connectHost(
+            const descriptor = await this.host.connectHost(
               project.id,
               action.endpoint,
               action.pairingToken,
-              false,
               action.transport,
             );
             if (!current()) return;
@@ -6290,9 +3709,7 @@ export class AppStore {
                   ),
                 });
               } catch {
-                this.toast(
-                  "已选择已有项目，未清理临时项目；可稍后重试安全清理。",
-                );
+                this.toast(t("toast.provisionalProjectKept"));
               }
             }
             return descriptor
@@ -6311,7 +3728,7 @@ export class AppStore {
             action.projectId !== this.state.hostConnection?.projectId
           )
             return;
-          return this.refreshHost(action.reconcile === true);
+          return this.host.refreshHost(action.reconcile === true);
         case "ReconnectBrowserHost":
         case "RetryHostCatalog": {
           if (
@@ -6321,23 +3738,20 @@ export class AppStore {
           )
             return;
           if (state.hostConnection?.projectId)
-            await this.loadHostCatalog(state.hostConnection.projectId);
+            await this.host.loadHostCatalog(state.hostConnection.projectId);
           else {
             const id =
-              state.sessionId ??
-              (this.draftConversationId ??= crypto.randomUUID());
-            await this.connectBrowserConversation(id, !state.sessionId);
+              state.sessionId ?? this.host.ensureDraftConversationId();
+            await this.host.connectBrowserConversation(id, !state.sessionId);
             if (state.sessionId) await this.call("session.open", {}, id);
           }
           return;
         }
         case "ConnectHost":
-          return await this.connectHost(
+          return await this.host.connectHost(
             action.projectId,
             action.endpoint,
             action.pairingToken?.trim() || undefined,
-            !this.state.projects.find((p) => p.id === action.projectId)
-              ?.host_id,
             action.transport,
           );
         case "DisconnectHost": {
@@ -6346,15 +3760,15 @@ export class AppStore {
             action.projectId !== this.state.hostConnection?.projectId ||
             !this.state.projects.some((p) => p.id === action.projectId) ||
             this.state.hostConnection?.localControl === false ||
-            !this.localHostControl(action.projectId)
+            !this.host.localHostControl(action.projectId)
           )
             return;
           const cycle = this.lifecycle;
           const owner = this.state.authSession?.principal?.owner;
-          const attempt = ++this.hostAttempt;
+          const attempt = this.host.bumpAttempt();
           await this.api.disconnectHost();
           if (
-            attempt !== this.hostAttempt ||
+            attempt !== this.host.attempt ||
             cycle !== this.lifecycle ||
             owner !== this.state.authSession?.principal?.owner ||
             this.state.hostConnection?.projectId !== action.projectId
@@ -6385,16 +3799,39 @@ export class AppStore {
         case "Login":
           this.requireAuth();
           return;
-        case "Logout":
+        case "CanonicalImageLoaded":
+          if (this.imageFallbacks.markCanonicalLoaded(action.fallbackUrl)) {
+            this.update({
+              transcript: {
+                ...this.state.transcript,
+                blocks: this.state.transcript.blocks.map((block) =>
+                  block.payload.attachments?.some(
+                    (att) => att.fallbackUrl === action.fallbackUrl,
+                  )
+                    ? {
+                        ...block,
+                        payload: {
+                          ...block.payload,
+                          attachments: block.payload.attachments.map((att) =>
+                            att.fallbackUrl === action.fallbackUrl
+                              ? { ...att, fallbackUrl: undefined }
+                              : att,
+                          ),
+                        },
+                      }
+                    : block,
+                ),
+              },
+            });
+          }
+          return;
+        case "Logout": {
           claimAutomaticLogin(this.api.base);
           this.update({ authSession: { authenticated: false } });
           this.clearSessionMemory();
           this.returnedComposer = null;
           clearTimeout(this.authTimer);
-          this.unknownSubmissions.clear();
-          this.retryRequests.clear();
-          this.inboxRequests.clear();
-          this.inboxEdits.clear();
+          this.inboxTurn.clearAll();
           this.update({
             inboxMutations: {},
             inboxRetrieved: {},
@@ -6407,17 +3844,15 @@ export class AppStore {
             retryOperationId: null,
           });
           this.clearComposer();
-          this.resetPermissions();
-          this.childRead++;
-          this.childrenRead++;
+          this.permissions.reset();
+          this.details.bumpAllReads();
           this.update({
             childList: null,
             childListError: null,
             childListLoading: false,
           });
           this.clientTools.reset();
-          this.uncertainCreation = false;
-          this.hostAttempt++;
+          this.host.bumpAttempt();
           this.lifecycle++;
           this.attaching++;
           this.stopSessionSocket();
@@ -6435,11 +3870,13 @@ export class AppStore {
             authSession: { authenticated: false },
             hostConnection: { state: "detached" },
             connection: "disconnected",
+            pendingSessionCreation: null,
             isCreatingSession: false,
             forkPending: null,
             forkUnknown: {},
             forkTargets: {},
             historyAvailable: null,
+            travelFailure: null,
             sessions: [],
             transcript: createTranscript(),
             sessionId: null,
@@ -6474,16 +3911,17 @@ export class AppStore {
           if (endSession) window.location.assign(endSession);
           else navigateLoginPage(this.api.base, "?signed_out=1");
           return;
+        }
         case "Reconnect":
           return this.connect();
         case "ProbeHealth":
           await this.api.health();
-          return this.toast("服务可用", "success");
+          return this.toast(t("toast.serviceAvailable"), "success");
         case "NewBrowserChat":
           // Sessions (+) explicitly leaves the current Project. Keep generic
           // NewChat's remembered Project behavior for its other callers.
           this.newChat(false);
-          this.draftConversationId = crypto.randomUUID();
+          this.host.setDraftConversationId(crypto.randomUUID());
           return this.dispatch({ type: "SelectDraftWorkspace" });
         case "NewChat":
           return this.newChat();
@@ -6504,9 +3942,17 @@ export class AppStore {
             outcome: "started",
           });
           try {
-            for (let attempt = 0; attempt < 2; attempt++) {
+            let retriedStale = false;
+            while (current.snapshot.next_cursor != null) {
               const selected = current.snapshot;
+              const requestSubscription = current;
               const requestTicket = this.attaching;
+              const resetRevision = this.state.transcript.historyResetRevision;
+              const active = () => requestSubscription === this.subscription &&
+                requestTicket === this.attaching &&
+                this.receiveSuspended !== requestSubscription &&
+                !this.historyResetPending.has(requestSubscription) &&
+                this.state.transcript.historyResetRevision === resetRevision;
               const history = JSON.stringify(selected.history);
               try {
                 const page = await this.call<{
@@ -6529,43 +3975,54 @@ export class AppStore {
                   selected.session.id,
                   interactionId,
                 );
-                if (
-                  current !== this.subscription ||
-                  requestTicket !== this.attaching ||
-                  (selected.history_view
-                    ? !sameSelectedHistory(selected, current.snapshot) ||
-                      page.history_view?.lineage !==
-                        selected.history_view.lineage
-                    : history !== JSON.stringify(current.snapshot.history))
-                )
+                if (!active()) return;
+                if (selected.history_view
+                  ? !sameSelectedHistory(selected, current.snapshot)
+                  : history !== JSON.stringify(current.snapshot.history)) return;
+                if (selected.history_view &&
+                    page.history_view?.lineage !== selected.history_view.lineage) {
+                  if (action.untilUserTurn) throw Error(t("conversation.historyChanged"));
                   return;
+                }
                 const merged = mergeHistoryPage(current.snapshot, page);
                 if (!merged) throw Error(t("conversation.historyChanged"));
+                const prepended = (current.snapshot.history_view?.start_cursor ?? 0) -
+                  (merged.history_view?.start_cursor ?? 0);
+                if (action.untilUserTurn && merged.next_cursor != null && (
+                  prepended <= 0 || merged.next_cursor >= selected.next_cursor!
+                )) throw Error(t("conversation.historyChanged"));
                 this.snapshot(
                   merged,
                   current.snapshot,
                   this.historyTargets.get(current) ?? current.snapshot,
                 );
                 this.loadedSubscriptions.add(current);
+                if (current.snapshot.display?.high_water)
+                  this.requestDisplay(current, page.items);
                 traceEvent("history.load", {
                   interactionId,
                   sessionId: selected.session.id,
                   outcome: "succeeded",
                   count: page.items.length,
                 });
-                return;
+                if (!action.untilUserTurn) return;
+                const user = merged.messages.slice(0, prepended).reverse().find(
+                  (message) => message.role === "user" &&
+                    isDirectUserSource(message.source) &&
+                    (message.text || message.parts?.length),
+                );
+                if (user || merged.next_cursor == null)
+                  return { turnMessageId: user?.id ?? null };
               } catch (error) {
+                if (!active()) return;
                 if (
-                  current !== this.subscription ||
-                  requestTicket !== this.attaching
-                )
-                  return;
-                if (
+                  action.untilUserTurn ||
                   !(error instanceof CommandError) ||
                   error.code !== "stale_history"
                 )
                   throw error;
-                if (attempt > 0) throw Error(t("conversation.historyChanged"));
+                if (retriedStale) throw Error(t("conversation.historyChanged"));
+                retriedStale = true;
                 // A boundary is meaningful only under its exact selected lineage.
                 // Re-subscribe rather than remove the witness or splice an old branch.
                 // attach owns the snapshot/delta handoff and retains proven loaded rows.
@@ -6596,7 +4053,7 @@ export class AppStore {
         }
         case "GetSessionSnapshot": {
           // Read-only preview: the session cache, else one WebSocket page.
-          const id = String(value ?? "");
+          const id = String(action.value ?? "");
           const cached =
             this.subscription?.snapshot.session.id === id
               ? this.subscription.snapshot
@@ -6604,12 +4061,18 @@ export class AppStore {
           if (cached) return cached;
           // Search preview observes the exact target path without selecting it,
           // claiming an executor or touching the global Host transport.
-          const observer = new SessionSocket((path) => this.api.url(path));
+          const observer = new SessionSocket(
+            (path) => this.api.url(path),
+            undefined,
+            undefined,
+            () => this.api.applicationFrameBytes,
+            () => this.state.capabilities?.features.session_bootstrap_batches === true,
+          );
           const cycle = this.lifecycle;
           try {
             const preview = await observer.open(
               id,
-              { display_watermark: 0 },
+              {},
               {
                 event: () => {},
                 authRequired: () => this.requireAuth(),
@@ -6628,37 +4091,45 @@ export class AppStore {
           return await this.sessionSocket?.refresh();
         }
         case "Attach": {
-          if (state.sessionAttachingId === value) return;
-          const targetId = String(value ?? "");
+          if (state.sessionAttachingId === action.value) return;
+          const targetId = String(action.value ?? "");
+          if (targetId === state.sessionId && this.subscription &&
+              (state.page !== "conversation" || state.viewMode === "plugin-management")) {
+            const nextHash = `#/${sessionPath(targetId)}`;
+            if (location.hash !== nextHash) history.pushState(null, "", nextHash);
+            this.update({ pluginWorkspace: null });
+            this.showSessionRoute({ page: "conversation", sessionId: targetId });
+            return;
+          }
           if (state.page !== "conversation" && targetId) {
             const nextHash = `#/${sessionPath(targetId)}`;
-            if (location.hash !== nextHash) {
-              history.pushState(null, "", nextHash);
-            }
-            if (targetId === state.sessionId && this.subscription) {
+            if (location.hash !== nextHash) history.pushState(null, "", nextHash);
+          }
+          return await this.attach(action.value);
+        }
+        case "OpenPlugins":
+        case "OpenPluginsPage": {
+          const route = parseLocation(location.pathname, location.hash);
+          const sessionId = state.page === "plugin" ? route.sessionId : state.sessionId;
+          if (sessionId && state.sessionId === sessionId && this.subscription) {
+            if (
+              state.page !== "conversation" ||
+              state.popup.type !== "none" ||
+              state.rightOverlayOpen
+            )
               this.update({
                 page: "conversation",
                 pluginId: null,
                 pluginWorkspace: null,
+                rightOverlayOpen: false,
+                popup: { type: "none" },
               });
-              return;
-            }
+            this.selectSessionTab("plugin-management");
+            return;
           }
-          return await this.attach(value);
-        }
-        case "OpenPlugins":
-        case "OpenPluginsPage": {
-          const returnPath =
-            state.page === "plugins" || state.page === "plugin"
-              ? state.pluginReturnPath
-              : location.hash ||
-                (state.sessionId ? `#/${sessionPath(state.sessionId)}` : "#/");
-          const nextHash = state.sessionId
-            ? `#/${sessionPath(state.sessionId)}/plugins`
-            : "#/plugins";
-          if (location.hash !== nextHash) {
-            history.pushState(null, "", nextHash);
-          }
+          const returnPath = state.page === "plugins" || state.page === "plugin"
+            ? state.pluginReturnPath : location.hash || "#/";
+          if (location.hash !== "#/plugins") history.pushState(null, "", "#/plugins");
           this.update({
             page: "plugins",
             pluginId: null,
@@ -6687,71 +4158,89 @@ export class AppStore {
             this.expandedPluginReturn?.sessionId === state.sessionId
               ? this.expandedPluginReturn.path
               : null;
-          const path =
-            expandedReturn ||
-            state.pluginReturnPath ||
-            (state.sessionId ? `#/${sessionPath(state.sessionId)}` : "#/");
+          const route = parseLocation(location.pathname, location.hash);
+          const path = expandedReturn || state.pluginReturnPath ||
+            (route.sessionId ? `#/${sessionPath(route.sessionId)}` : "#/");
           this.expandedPluginReturn = null;
           const destination = parseLocation(location.pathname, path);
           history.pushState(null, "", path);
-          this.update({
-            page: destination.page,
-            pluginId: destination.pluginId ?? null,
-            pluginReturnPath:
-              destination.page === "plugins" ? state.pluginReturnPath : null,
-          });
+          if (destination.page !== "plugins") this.update({ pluginReturnPath: null });
           this.route();
           return;
         }
         case "OpenDashboard":
-          this.update({ page: "dashboard" });
+          this.openDashboard(action.value);
+          return;
+        case "CloseDashboard":
+          this.closeDashboard();
+          return;
+        case "SetAccountPreferences":
+          this.update({ accountPreferences: action.value });
           return;
         case "Navigate":
-          this.update({ page: value });
+          this.update({ page: action.value });
           return;
         case "RouteChanged":
           return this.route();
         case "SetComposer":
-          this.update({ composer: String(value) });
+          this.update({ composer: String(action.value) });
           return;
         case "PasteComposerImages":
           return await this.pasteImages(action.files ?? []);
         case "RemoveComposerImage": {
           if (state.isCreatingSession) return;
-          const image = state.composerImages.find((item) => item.id === value);
+          const image = state.composerImages.find((item) => item.id === action.value);
           if (image) URL.revokeObjectURL(image.previewUrl);
           this.update({
             composerImages: state.composerImages.filter(
-              (item) => item.id !== value,
+              (item) => item.id !== action.value,
             ),
           });
           return;
         }
         case "RetryAgentInit":
-          return await this.recoverSession("session.retry_agent_init");
+          return await this.compaction.recoverSession("session.retry_agent_init");
         case "RetryAutoCompaction":
-          return await this.recoverSession("session.retry_auto_compaction");
+          return await this.compaction.recoverSession("session.retry_auto_compaction");
+        case "ReopenFaultedSession": {
+          const id = state.sessionId;
+          if (!id || state.sessionRecoveryPending || state.transcript.sessionStatus !== "faulted") return;
+          this.update({ sessionRecoveryPending: true });
+          try {
+            const revision = this.subscription?.snapshot.session.revision;
+            const params = this.api.applicationFrameBytes !== undefined && Number.isSafeInteger(revision)
+              ? { expected_revision: revision }
+              : {};
+            await this.call("session.close", params, id);
+            if (this.state.sessionId === id)
+              await this.attach(id, true, false, true);
+          } finally {
+            this.update({ sessionRecoveryPending: false });
+          }
+          return;
+        }
         case "CheckSessionRecovery": {
-          const request = this.recoveryRequests.get(state.sessionId ?? "");
+          const request = this.compaction.getRecoveryRequest(state.sessionId ?? "");
           if (request)
-            return await this.recoverSession(
+            return await this.compaction.recoverSession(
               request.method as
-                "session.retry_agent_init" | "session.retry_auto_compaction",
+                | "session.retry_agent_init"
+                | "session.retry_auto_compaction",
             );
           return;
         }
         case "Compact":
-          return await this.compact(action.instruction ?? "");
+          return await this.compaction.compact(action.instruction ?? "");
         case "SetFilter":
-          this.update({ filter: value });
+          this.update({ filter: action.value });
           return;
         case "ResumeInboxInput":
         case "TakeInboxInput":
         case "UpdateInboxInput":
         case "RemoveInboxInput":
-          return await this.mutateInbox(action);
+          return await this.inboxTurn.mutateInbox(action);
         case "RestoreInboxInput":
-          return this.restoreInboxInput();
+          return this.inboxTurn.restoreInboxInput();
         case "DiscardInboxInput": {
           const remaining = { ...state.inboxRetrieved };
           if (state.sessionId) delete remaining[state.sessionId];
@@ -6762,14 +4251,14 @@ export class AppStore {
           this.plugins.allowBypassOnce();
           return;
         case "QueueInput":
-          return await this.submitInbox("queue");
+          return await this.inboxTurn.submitInbox("queue");
         case "SteerInput":
-          return await this.submitInbox("steer");
+          return await this.inboxTurn.submitInbox("steer");
         case "Submit":
           // Queue and steer have their own actions. A leftover mode must not
           // fall through into an ordinary turn.
           if (action.mode) throw Error(t("composer.inbox.unavailable"));
-          return await this.submit();
+          return await this.inboxTurn.submit();
         case "Interrupt": {
           const sessionId = this.state.sessionId;
           const stop = sessionId ? this.stopLocally(sessionId) : null;
@@ -6798,1195 +4287,6 @@ export class AppStore {
           await this.reloadSessions();
           return;
         }
-        case "OpenMenu":
-          this.update({ menuSession: value });
-          return;
-        case "CloseMenu":
-          this.update({ menuSession: null });
-          return;
-        case "OpenProjectMenu":
-          this.update({ menuProject: value });
-          return;
-        case "CloseProjectMenu":
-          this.update({ menuProject: null });
-          return;
-        case "DeleteProjectGroup":
-        case "RenameProjectGroup": {
-          const project = state.projects.find((item) => item.id === value);
-          if (!project) throw Error("未知的已分配项目");
-          this.update({
-            menuProject: null,
-            popup: {
-              type:
-                action.type === "DeleteProjectGroup"
-                  ? "deleteProject"
-                  : "renameProject",
-              projectId: project.id,
-              title: project.name,
-            },
-          });
-          return;
-        }
-        case "OpenRename":
-        case "OpenDelete":
-        case "OpenArchive":
-        case "OpenCompact": {
-          const id = value || state.sessionId;
-          const session = state.sessions.find((s) => s.id === id);
-          this.update({
-            menuSession: null,
-            popup: {
-              type:
-                action.type === "OpenRename"
-                  ? "rename"
-                  : action.type === "OpenCompact"
-                    ? "compact"
-                    : action.type === "OpenArchive"
-                      ? "archive"
-                      : "delete",
-              sessionId: id,
-              title: session?.title ?? "",
-              revision: session?.revision,
-              instruction: "",
-            },
-          });
-          return;
-        }
-        case "SetPopupTitle":
-          this.update({ popup: { ...state.popup, title: value } });
-          return;
-        case "SetCompactInstruction":
-          this.update({ popup: { ...state.popup, instruction: value } });
-          return;
-        case "DismissPopup":
-        case "CloseRemoteConnectDialog":
-        case "CloseSubAgentDetail":
-          if (state.popup.pending) return;
-          this.childRead++;
-          this.update({ popup: { type: "none" } });
-          return;
-        case "ConfirmPopup": {
-          const popup = state.popup;
-          if (popup.pending || popup.type === "none") return;
-          const cycle = this.lifecycle;
-          const pendingPopup = { ...popup, pending: true };
-          this.update({ popup: pendingPopup });
-          const current = () => cycle === this.lifecycle;
-          const closePopup = () => {
-            if (current() && this.state.popup === pendingPopup)
-              this.update({ popup: { type: "none" } });
-          };
-          try {
-            if (popup.type === "renameProject") {
-              const project = await this.call<NativeProject>("project.rename", {
-                project_id: popup.projectId,
-                name: popup.title.trim(),
-              });
-              if (!current()) return;
-              this.update({
-                projects: this.state.projects.map((p) =>
-                  p.id === project.id ? project : p,
-                ),
-                knownProjects: this.state.knownProjects.map((p) =>
-                  p.id === project.id
-                    ? { ...project, path: p.path ?? project.root }
-                    : p,
-                ),
-                draftWorkspace:
-                  this.state.draftWorkspace.projectId === project.id
-                    ? { ...this.state.draftWorkspace, label: project.name }
-                    : this.state.draftWorkspace,
-              });
-            } else if (popup.type === "deleteProject") {
-              const selectedId = this.state.sessionId;
-              const deletingSelected =
-                this.state.sessions.some(
-                  (session) =>
-                    session.id === selectedId &&
-                    session.projectID === popup.projectId,
-                ) ||
-                (this.subscription?.snapshot.session.id === selectedId &&
-                  this.subscription?.snapshot.session.project_id ===
-                    popup.projectId);
-              await this.call("project.delete", {
-                project_id: popup.projectId,
-              });
-              if (!current()) return;
-              forgetProjectQuarantine(this.hostScope(), popup.projectId);
-              closePopup();
-              const activeDeleted =
-                (deletingSelected && this.state.sessionId === selectedId) ||
-                this.state.sessions.some(
-                  (session) =>
-                    session.id === this.state.sessionId &&
-                    session.projectID === popup.projectId,
-                ) ||
-                (this.subscription?.snapshot.session.id ===
-                  this.state.sessionId &&
-                  this.subscription?.snapshot.session.project_id ===
-                    popup.projectId);
-              this.update({
-                sessions: this.state.sessions.filter(
-                  (session) => session.projectID !== popup.projectId,
-                ),
-              });
-              if (activeDeleted) this.newChat();
-              if (this.state.hostConnection?.projectId === popup.projectId) {
-                ++this.hostAttempt;
-                // Deletion is already durable. Fencing starts synchronously;
-                // relay teardown must not hold the successful confirmation open.
-                void this.api.disconnectHost(true, { backendDetached: true });
-                this.update({
-                  hostConnection: { state: "detached" },
-                  agents: [],
-                });
-              }
-              const projects = this.state.projects.filter(
-                (p) => p.id !== popup.projectId,
-              );
-              this.update({
-                projects,
-                knownProjects: this.state.knownProjects.filter(
-                  (p) => p.id !== popup.projectId,
-                ),
-                draftWorkspace:
-                  this.state.draftWorkspace.projectId === popup.projectId
-                    ? projects[0]
-                      ? {
-                          kind: "local",
-                          projectId: projects[0].id,
-                          path: projects[0].root,
-                          label: projects[0].name,
-                        }
-                      : { kind: "chat_only" }
-                    : this.state.draftWorkspace,
-              });
-              void this.refreshDraftDefaults();
-              try {
-                localStorage.removeItem(
-                  "microcrab.host-endpoint:" + this.api.base + popup.projectId,
-                );
-                if (
-                  localStorage.getItem(
-                    "microcrab.host-project:" + this.api.base,
-                  ) === popup.projectId
-                )
-                  localStorage.removeItem(
-                    "microcrab.host-project:" + this.api.base,
-                  );
-              } catch {}
-            } else if (popup.type === "rename") {
-              const session = await this.call<NativeSession>(
-                "session.rename",
-                { title: popup.title, expected_revision: popup.revision },
-                popup.sessionId,
-              );
-              if (!current()) return;
-              this.upsert(session);
-            } else if (popup.type === "archive") {
-              let session: NativeSession;
-              try {
-                session = await this.call<NativeSession>(
-                  "session.archive",
-                  { expected_revision: popup.revision },
-                  popup.sessionId,
-                );
-              } catch (error) {
-                if (!(error instanceof CommandError && error.outcomeUnknown))
-                  throw error;
-                if (!current() || this.state.popup !== pendingPopup) return;
-                // Archive is idempotent: replaying it reports the archived
-                // session whether or not the lost attempt took effect.
-                let replayed: NativeSession | undefined;
-                try {
-                  replayed = await this.call<NativeSession>(
-                    "session.archive",
-                    { expected_revision: popup.revision },
-                    popup.sessionId,
-                  );
-                } catch {
-                  // Failed replay cannot establish the mutation's outcome.
-                }
-                if (!current() || this.state.popup !== pendingPopup) return;
-                if (
-                  !replayed ||
-                  replayed.id !== popup.sessionId ||
-                  replayed.archived !== true
-                ) {
-                  this.toast(error.message);
-                  return;
-                }
-                session = replayed;
-              }
-              if (!current() || this.state.popup !== pendingPopup) return;
-              closePopup();
-              this.upsert(session);
-              this.update({ sessions: [...this.state.sessions] });
-              if (this.state.sessionId === session.id) this.newChat();
-            } else if (popup.type === "delete") {
-              try {
-                await this.call(
-                  "session.delete",
-                  { expected_revision: popup.revision },
-                  popup.sessionId,
-                );
-              } catch (error) {
-                if (
-                  error instanceof CommandError &&
-                  !error.outcomeUnknown &&
-                  error.code === "operation_failed" &&
-                  error.details?.quarantined === true
-                ) {
-                  if (!current() || this.state.popup !== pendingPopup) return;
-                  const lines = [
-                    t(
-                      error.details.sticky_failure === true
-                        ? "sessionDelete.quarantinedSticky"
-                        : "sessionDelete.quarantined",
-                    ),
-                  ];
-                  if (error.message.trim()) lines.push(error.message);
-                  const stages: Record<string, string> = {
-                    turn_owner: "sessionDelete.stage.turn_owner",
-                    tool_task_events: "sessionDelete.stage.tool_task_events",
-                    statistics_events: "sessionDelete.stage.statistics_events",
-                    naming: "sessionDelete.stage.naming",
-                    children: "sessionDelete.stage.children",
-                    client_tools: "sessionDelete.stage.client_tools",
-                    ledger: "sessionDelete.stage.ledger",
-                    aggregate: "sessionDelete.stage.aggregate",
-                    auditor: "sessionDelete.stage.auditor",
-                    session: "sessionDelete.stage.session",
-                    session_cleanup: "sessionDelete.stage.sessionCleanup",
-                    host_reconciliation:
-                      "sessionDelete.stage.hostReconciliation",
-                  };
-                  // Only the server's allowlisted diagnostic fields belong in this toast.
-                  const sessionFailure = error.details
-                    .session_cleanup_failure as
-                    Record<string, unknown> | undefined;
-                  const reconciliationFailure = error.details
-                    .reconciliation_failure as
-                    Record<string, unknown> | undefined;
-                  const failures = [
-                    {
-                      stage: "session_cleanup",
-                      code: sessionFailure?.code,
-                      message: sessionFailure?.message,
-                    },
-                    {
-                      stage: "host_reconciliation",
-                      code: reconciliationFailure?.code,
-                      message: reconciliationFailure?.message,
-                    },
-                    ...(Array.isArray(error.details.cleanup_failures)
-                      ? error.details.cleanup_failures
-                      : []),
-                  ];
-                  let shown = 0;
-                  for (const failure of failures) {
-                    if (
-                      !failure ||
-                      typeof failure.stage !== "string" ||
-                      typeof failure.code !== "string" ||
-                      typeof failure.message !== "string"
-                    )
-                      continue;
-                    const stageKey = Object.hasOwn(stages, failure.stage)
-                      ? stages[failure.stage]
-                      : undefined;
-                    lines.push(
-                      t("sessionDelete.cleanupFailure", {
-                        stage: stageKey ? t(stageKey) : failure.stage,
-                        code: failure.code,
-                        message: failure.message,
-                      }),
-                    );
-                    if (++shown === 12) break;
-                  }
-                  this.toast(lines.join("\n"));
-                  return;
-                }
-                if (!(error instanceof CommandError && error.outcomeUnknown))
-                  throw error;
-                // Deletion is idempotent for its owner: a replay is answered
-                // from the tombstone whether or not the lost attempt landed.
-                let confirmed = false;
-                try {
-                  const replay = await this.call<{ deleted?: boolean }>(
-                    "session.delete",
-                    { expected_revision: popup.revision },
-                    popup.sessionId,
-                  );
-                  confirmed = replay?.deleted === true;
-                } catch {
-                  // The list stays the authority when the replay fails too.
-                }
-                if (!confirmed) {
-                  closePopup();
-                  this.toast(error.message);
-                  // With a list watch the server's `remove` (or nothing, if
-                  // the delete never landed) settles the row; no reload.
-                  if (!this.sessionWatch)
-                    void this.dispatch({ type: "RefreshSessions" });
-                  return;
-                }
-              }
-              if (!current() || this.state.popup !== pendingPopup) return;
-              closePopup();
-              const wasSelected = this.state.sessionId === popup.sessionId;
-              this.update({
-                sessions: this.state.sessions.filter(
-                  (session) => session.id !== popup.sessionId,
-                ),
-              });
-              if (wasSelected) this.newChat();
-              this.forgetSession(popup.sessionId);
-            } else if (popup.type === "compact") {
-              if (popup.sessionId !== this.state.sessionId)
-                throw Error(t("composer.compact.unavailable"));
-              await this.compact(popup.instruction ?? "");
-              if (
-                this.state.popup !== popup &&
-                this.state.popup.sessionId !== popup.sessionId
-              )
-                return;
-            }
-            if (!current()) return;
-            closePopup();
-            this.update({ sessions: [...this.state.sessions] });
-            return;
-          } catch (error) {
-            if (!current()) return;
-            throw error;
-          } finally {
-            if (current() && this.state.popup === pendingPopup)
-              this.update({ popup: { ...pendingPopup, pending: false } });
-          }
-        }
-        case "SelectKnownProject":
-        case "CreateSessionInProject": {
-          const project = state.projects.find((p) => p.id === value);
-          if (!project) throw Error("未知的已分配项目");
-          if (!state.sessionId && project.id !== state.draftWorkspace.projectId)
-            this.clearComposer();
-          this.draftConversationId = null;
-          try {
-            localStorage.setItem(
-              "microcrab.host-project.v2:" +
-                hostPreferenceScope(this.api.base, state.authSession),
-              project.id,
-            );
-          } catch {
-            // The current explicit selection remains authoritative without storage.
-          }
-          this.update({
-            draftWorkspace: {
-              kind: "local",
-              projectId: project.id,
-              path: project.root,
-              label: project.name,
-            },
-            showWorkspaceDropdown: false,
-          });
-          if (action.type === "CreateSessionInProject") this.newChat();
-          const cycle = this.lifecycle;
-          await this.refreshDraftDefaults();
-          if (
-            cycle !== this.lifecycle ||
-            this.state.draftWorkspace.projectId !== project.id
-          )
-            return;
-          await this.resumeProject(
-            project.id,
-            action.type === "CreateSessionInProject"
-              ? "resume_project:create_session"
-              : "resume_project:select_project",
-          );
-          return;
-        }
-        case "RefreshModelMetadata":
-        case "LoadModelMetadata": {
-          if (this.state.modelMetadataPending) return;
-          const cycle = this.lifecycle;
-          const catalogTicket = ++this.catalogRead;
-          this.update({ modelMetadataPending: true, modelMetadataError: null });
-          try {
-            const result = await this.call<NativeModelCatalog>(
-              action.type === "RefreshModelMetadata"
-                ? "model.metadata.refresh"
-                : "model.list",
-              {},
-              undefined,
-            );
-            if (cycle !== this.lifecycle || catalogTicket !== this.catalogRead)
-              return;
-            this.update({
-              availableModels: modelChoices(result),
-              modelMetadataStatus: result.metadata_status ?? null,
-            });
-            await this.refreshDraftDefaults();
-          } catch (error) {
-            if (cycle === this.lifecycle)
-              reportDiagnostic("store", action.type, error);
-            if (cycle === this.lifecycle)
-              this.update({
-                modelMetadataError: `${t("models.metadata.failed")} ${diagnosticMessage(error)}`,
-              });
-          } finally {
-            if (cycle === this.lifecycle)
-              this.update({ modelMetadataPending: false });
-          }
-          return;
-        }
-        case "SelectDraftModel":
-        case "SelectModelVariant": {
-          if (state.modelSelectionPending)
-            throw Error(t("error.model.updating"));
-          if (state.isCreatingSession || state.modeSelectionPending)
-            throw Error(t("error.model.busy"));
-          const session = state.sessions.find(
-            (item) => item.id === state.sessionId,
-          );
-          if (
-            !this.editableComposer() ||
-            session?.archived ||
-            (!!state.sessionId && !this.supports("session.set_model"))
-          )
-            throw Error(t("composer.mode.unavailable"));
-          if (session?.parentID) throw Error(t("error.model.childSession"));
-          const current = selectedModel(state);
-          const requested =
-            action.type === "SelectDraftModel" ? value : current;
-          const model = state.availableModels.find(
-            (item) =>
-              item.id === requested?.id &&
-              item.providerId === requested?.providerId,
-          );
-          if (!model) throw Error(t("error.model.notConfigured"));
-          const variant = action.type === "SelectModelVariant" ? value : null;
-          if (variant !== null && !model.variants.includes(variant))
-            throw Error(t("error.model.effortUnsupported"));
-          if (!state.sessionId) {
-            this.update({
-              draftModel: { ...model, variant },
-              popup: { type: "none" },
-            });
-            return;
-          }
-          const id = state.sessionId;
-          const cycle = this.lifecycle;
-          const route = this.attaching;
-          this.update({ modelSelectionPending: true });
-          try {
-            const snapshot = await this.call<NativeSnapshot>(
-              "session.set_model",
-              {
-                expected_revision: session?.revision,
-                provider_id: model.providerId,
-                model: model.id,
-                variant,
-              },
-              id,
-            );
-            if (
-              cycle !== this.lifecycle ||
-              route !== this.attaching ||
-              this.state.sessionId !== id
-            )
-              return;
-            this.configurationReceipt(snapshot.session);
-            this.update({ popup: { type: "none" } });
-          } finally {
-            if (
-              cycle === this.lifecycle &&
-              route === this.attaching &&
-              this.state.sessionId === id
-            )
-              this.update({ modelSelectionPending: false });
-          }
-          return;
-        }
-        case "SetAgentMode":
-          return await this.setMode(action.mode, action.agent, action.catalogRow);
-        case "SetMode":
-          return await this.setMode(value);
-        case "SetAgent": {
-          if (
-            state.sessionAttachingId ||
-            state.isCreatingSession ||
-            state.modeSelectionPending ||
-            state.compactInflight ||
-            !hostReadiness(state).ready
-          )
-            throw Error(t("composer.mode.unavailable"));
-          if (state.sessionId)
-            throw Error("现有会话的 agent 固定；请创建新会话");
-          const agent = this.draftAgentRow(value, action.catalogRow);
-          const modes =
-            agent?.modes.filter((mode) => mode.role !== "sub_agent") ?? [];
-          if (!agent || !modes.length)
-            throw Error("Agent 没有可用的主会话模式");
-          this.selectDraftAgent(
-            agent,
-            modes.some((mode) => mode.name === state.draftMode)
-              ? state.draftMode
-              : modes[0].name,
-          );
-          return;
-        }
-        case "OpenSessionPermissionsDialog": {
-          if (!state.sessionId) return;
-          this.update({
-            popup: {
-              type: "sessionPermissions",
-              sessionId: state.sessionId,
-              requestId: crypto.randomUUID(),
-            },
-          });
-          return;
-        }
-        case "LoadSessionPermissions":
-        case "SaveSessionPermissions": {
-          const sessionId = String(action.sessionId ?? "");
-          const requestId = action.requestId;
-          const cycle = this.lifecycle;
-          const route = this.attaching;
-          const selected = state.sessions.find((item) => item.id === sessionId);
-          const saving = action.type === "SaveSessionPermissions";
-          if (
-            !sessionId ||
-            sessionId !== state.sessionId ||
-            state.popup.type !== "sessionPermissions" ||
-            state.popup.sessionId !== sessionId ||
-            state.popup.requestId !== requestId
-          )
-            throw Error(t("sessionPermissions.stale"));
-          if (saving && (!selected || selected.parentID || selected.archived))
-            throw Error(t("sessionPermissions.readOnly"));
-          const policy = await this.call<PolicySnapshot>(
-            saving ? "permission.set" : "permission.get",
-            saving
-              ? {
-                  expected_revision: action.expectedRevision,
-                  overrides: action.config.overrides,
-                  review: action.config.review,
-                  review_model: action.config.review_model ?? null,
-                  initialization: action.config.initialization ?? "allow",
-                }
-              : {},
-            sessionId,
-          );
-          if (
-            cycle !== this.lifecycle ||
-            route !== this.attaching ||
-            sessionId !== this.state.sessionId ||
-            this.state.popup.type !== "sessionPermissions" ||
-            this.state.popup.requestId !== requestId
-          )
-            throw Error(t("sessionPermissions.stale"));
-          if (
-            this.state.policy == null ||
-            policy.revision >= this.state.policy.revision
-          )
-            this.update({ policy });
-          return policy;
-        }
-        case "SetPermissions": {
-          const sessionId = state.sessionId;
-          const cycle = this.lifecycle;
-          const route = this.attaching;
-          if (!sessionId) throw Error("Session is required");
-          const policy = await this.call<PolicySnapshot>(
-            "permission.set",
-            {
-              expected_revision: action.expectedRevision,
-              overrides: action.overrides,
-              review: action.review,
-            },
-            sessionId,
-          );
-          if (
-            cycle === this.lifecycle &&
-            route === this.attaching &&
-            sessionId === this.state.sessionId &&
-            (this.state.policy == null ||
-              policy.revision >= this.state.policy.revision)
-          ) {
-            this.update({ policy });
-          }
-          return policy;
-        }
-        case "ForkSession": {
-          const id = String(value ?? "");
-          const source = state.sessions.find((item) => item.id === id);
-          if (state.forkPending) return;
-          if (state.forkUnknown?.[id])
-            throw Error(
-              "分叉结果未知。请刷新会话列表并选择已创建的分叉，不要重复创建。",
-            );
-          if (
-            !source ||
-            source.parentID ||
-            source.archived ||
-            id !== state.sessionId ||
-            this.subscription?.snapshot.session.id !== id ||
-            state.connection !== "ws" ||
-            !state.authSession?.authenticated ||
-            state.transcript.sessionStatus !== "idle" ||
-            state.isCreatingSession ||
-            state.compactInflight ||
-            state.modeSelectionPending ||
-            state.modelSelectionPending
-          )
-            throw Error("请先打开并等待源会话就绪后再分叉");
-          const cycle = this.lifecycle;
-          const knownTarget = state.forkTargets?.[id];
-          if (knownTarget) {
-            this.update({ forkPending: id, menuSession: null });
-            try {
-              await this.attach(knownTarget);
-              if (cycle !== this.lifecycle) return;
-              const targets = { ...this.state.forkTargets };
-              delete targets[id];
-              this.update({ forkTargets: targets });
-            } finally {
-              if (cycle === this.lifecycle) this.update({ forkPending: null });
-            }
-            return;
-          }
-          const route = this.attaching;
-          const operationId = crypto.randomUUID();
-          this.update({ forkPending: id, menuSession: null });
-          let allocated = false;
-          let forkAttempted = false;
-          const conversationId = source.hostFlavor
-            ? crypto.randomUUID()
-            : undefined;
-          let target: NativeSession;
-          try {
-            if (conversationId) {
-              const owner = state.authSession?.principal?.owner;
-              if (!owner) throw Error(t("browserHost.authenticationRequired"));
-              // Attach only the fresh destination route. The source presentation
-              // and running Host remain authoritative until fork commits.
-              await this.api.connectBrowserConversation(
-                conversationId,
-                owner,
-                source.hostFlavor!,
-              );
-            }
-            forkAttempted = true;
-            target = await this.call<NativeSession>(
-              "session.fork",
-              {
-                operation_id: operationId,
-                expected_revision: source.revision,
-                ...(conversationId ? { conversation_id: conversationId } : {}),
-              },
-              id,
-            );
-            allocated = true;
-          } catch (error) {
-            if (conversationId && !forkAttempted)
-              await this.api.disconnectBrowserConversation(conversationId);
-            // Once fork was sent, even a terminal failure can follow destination
-            // allocation. Retain that exact Host until allocation is reconciled.
-            // Unknown outcomes additionally block another fork allocation.
-            if (
-              cycle === this.lifecycle &&
-              error instanceof CommandError &&
-              error.outcomeUnknown
-            ) {
-              this.update({
-                forkUnknown: { ...this.state.forkUnknown, [id]: operationId },
-              });
-              throw Error(
-                "分叉结果未知。请刷新会话列表并选择已创建的分叉；不会自动重试。",
-              );
-            }
-            throw error;
-          } finally {
-            if (!allocated && cycle === this.lifecycle)
-              this.update({ forkPending: null });
-          }
-          if (cycle !== this.lifecycle) return;
-          this.upsert(target);
-          this.update({
-            sessions: [...this.state.sessions],
-            forkTargets: { ...this.state.forkTargets, [id]: target.id },
-          });
-          try {
-            if (route !== this.attaching || this.state.sessionId !== id) return;
-            // Allocation is complete. A failed attach can be retried from the new
-            // list row; it must never cause a second fork allocation.
-            await this.attach(target.id);
-            if (cycle !== this.lifecycle) return;
-            const targets = { ...this.state.forkTargets };
-            delete targets[id];
-            this.update({ forkTargets: targets });
-          } finally {
-            if (cycle === this.lifecycle) this.update({ forkPending: null });
-          }
-          return;
-        }
-        case "RevertTurn": {
-          const id = state.sessionId;
-          const messageId = String(value ?? "");
-          const target = state.transcript.blocks.find(
-            (block) =>
-              block.messageId === messageId &&
-              block.role === "user" && isDirectUserSource(block.payload.source) &&
-              !block.temporary,
-          );
-          const checkpointId = (
-            state.history as { checkpoint_id?: string } | null
-          )?.checkpoint_id;
-          if (
-            !id ||
-            !target ||
-            !checkpointId ||
-            !this.editableComposer() ||
-            state.transcript.sessionStatus === "busy" ||
-            state.transcript.inboxActive ||
-            state.compactInflight ||
-            state.isCreatingSession ||
-            state.imageIntakePending ||
-            state.historyMutationPending ||
-            state.inboxPending ||
-            state.retryPending
-          )
-            throw Error(t("conversation.undoUnavailable"));
-          const cycle = this.lifecycle,
-            route = this.composerRoute,
-            epoch = this.draftEpoch;
-          const draft = state.composer,
-            images = state.composerImages;
-          this.update({ historyMutationPending: true });
-          try {
-            const snapshot = await this.call<NativeSnapshot>(
-              "history.travel",
-              {
-                direction: "undo",
-                message_id: messageId,
-                expected_checkpoint_id: checkpointId,
-              },
-              id,
-            );
-            if (
-              cycle !== this.lifecycle ||
-              route !== this.composerRoute ||
-              id !== this.state.sessionId
-            )
-              return;
-            const restoredCheckpoint = (
-              snapshot.history as { checkpoint_id?: string } | null
-            )?.checkpoint_id;
-            const currentCheckpoint = (
-              this.state.history as { checkpoint_id?: string } | null
-            )?.checkpoint_id;
-            if (
-              currentCheckpoint !== checkpointId &&
-              currentCheckpoint !== restoredCheckpoint
-            )
-              throw Error(t("conversation.undoUnavailable"));
-            this.snapshot(snapshot);
-            if (
-              (this.state.history as { checkpoint_id?: string } | null)
-                ?.checkpoint_id !== restoredCheckpoint
-            )
-              throw Error(t("conversation.undoUnavailable"));
-            if (snapshot.restored_input?.message_id !== messageId)
-              throw Error(t("conversation.undoRestoreMissing"));
-            if (
-              epoch !== this.draftEpoch ||
-              this.state.imageIntakePending ||
-              this.state.composer !== draft ||
-              this.state.composerImages !== images
-            ) {
-              this.toast(t("conversation.undoDraftChanged"));
-              return;
-            }
-            const parts = snapshot.restored_input.parts;
-            const restored = await historicalImages(
-              parts,
-              id,
-              messageId,
-              this.api,
-              this.state.capabilities?.limits ?? {},
-              () =>
-                cycle === this.lifecycle &&
-                route === this.composerRoute &&
-                id === this.state.sessionId &&
-                epoch === this.draftEpoch &&
-                this.state.composer === draft &&
-                this.state.composerImages === images,
-            );
-            if (!restored) return;
-            if (
-              cycle !== this.lifecycle ||
-              route !== this.composerRoute ||
-              id !== this.state.sessionId ||
-              epoch !== this.draftEpoch ||
-              this.state.composer !== draft ||
-              this.state.composerImages !== images
-            ) {
-              for (const image of restored)
-                URL.revokeObjectURL(image.previewUrl);
-              return;
-            }
-            this.clearComposer();
-            this.update({
-              composer: parts
-                .filter((part) => part.type === "text")
-                .map((part) => part.text ?? "")
-                .join("\n"),
-              composerImages: restored,
-            });
-          } finally {
-            if (
-              cycle === this.lifecycle &&
-              route === this.composerRoute &&
-              id === this.state.sessionId
-            )
-              this.update({ historyMutationPending: false });
-          }
-          return;
-        }
-        case "RetryTurn": {
-          const id = state.sessionId;
-          const failedOperationId = String(value ?? "");
-          if (
-            !id ||
-            !failedOperationId ||
-            failedOperationId !== state.retryOperationId ||
-            !this.editableComposer() ||
-            !state.capabilities?.methods.includes("turn.retry") ||
-            state.transcript.sessionStatus === "busy" ||
-            state.isCreatingSession ||
-            state.historyMutationPending ||
-            state.inboxPending ||
-            this.retryRequests.has(id)
-          )
-            throw Error(t("conversation.retryUnavailable"));
-          const cycle = this.lifecycle,
-            route = this.composerRoute;
-          const operationId = crypto.randomUUID();
-          this.retryRequests.set(id, {
-            operationId,
-            route,
-            history: JSON.stringify(state.history),
-          });
-          this.update({ retryPending: true });
-          try {
-            const receipt = await this.call<NativeOperation>(
-              "turn.retry",
-              {
-                operation_id: operationId,
-                failed_operation_id: failedOperationId,
-              },
-              id,
-            );
-            if (cycle !== this.lifecycle) return;
-            this.reconcileSubmission(receipt);
-            if (route === this.composerRoute && id === this.state.sessionId)
-              this.update({ retryOperationId: null });
-          } catch (error) {
-            if (cycle !== this.lifecycle) return;
-            if (error instanceof CommandError && error.outcomeUnknown) {
-              if (route === this.composerRoute && id === this.state.sessionId)
-                this.toast(t("conversation.retryUnknown"), "error");
-              try {
-                const receipt = await this.call<NativeOperation>(
-                  "turn.get",
-                  { operation_id: operationId },
-                  id,
-                );
-                if (cycle === this.lifecycle) this.reconcileSubmission(receipt);
-              } catch {
-                /* Observation failure never authorizes mutation replay. */
-              }
-              return;
-            }
-            this.retryRequests.delete(id);
-            if (route === this.composerRoute && id === this.state.sessionId)
-              this.update({ retryPending: false });
-            throw error;
-          }
-          return;
-        }
-        case "HistoryUndo":
-        case "HistoryRedo": {
-          if (
-            state.historyMutationPending ||
-            state.inboxPending ||
-            state.retryPending ||
-            state.isCreatingSession ||
-            state.historyAvailable?.[
-              action.type === "HistoryRedo" ? "redo" : "undo"
-            ] === false
-          )
-            throw Error(t("error.history.unavailable"));
-          const id = state.sessionId,
-            cycle = this.lifecycle,
-            route = this.composerRoute;
-          this.update({ historyMutationPending: true });
-          try {
-            const snapshot = await this.call<NativeSnapshot>("history.travel", {
-              direction: action.type === "HistoryRedo" ? "redo" : "undo",
-            });
-            if (
-              cycle === this.lifecycle &&
-              route === this.composerRoute &&
-              id === this.state.sessionId
-            )
-              this.snapshot(snapshot);
-          } finally {
-            if (
-              cycle === this.lifecycle &&
-              route === this.composerRoute &&
-              id === this.state.sessionId
-            )
-              this.update({ historyMutationPending: false });
-          }
-          return;
-        }
-        case "Checkpoint":
-          await this.call("checkpoint.create");
-          return;
-        case "ToggleTheme":
-        case "SetTheme": {
-          const theme =
-            action.type === "ToggleTheme"
-              ? state.resolvedTheme === "dark"
-                ? "light"
-                : "dark"
-              : normalizeThemePreference(value);
-          savePreference("theme", theme);
-          this.applyTheme(theme);
-          return;
-        }
-        case "ToggleRail":
-          this.update({ railCollapsed: !state.railCollapsed });
-          savePreference("railCollapsed", this.state.railCollapsed);
-          return;
-        case "FitPluginRail":
-          if (
-            !state.rightRailCollapsed &&
-            !state.railCollapsed &&
-            window.innerWidth >= 1000 &&
-            window.innerWidth < 1200
-          )
-            this.update({ railCollapsed: true });
-          return;
-        case "ToggleRightRail": {
-          const opening = state.rightRailCollapsed;
-          this.update({
-            rightRailCollapsed: !opening,
-            ...(opening && window.innerWidth >= 1000 && window.innerWidth < 1200
-              ? { railCollapsed: true }
-              : {}),
-          });
-          savePreference("rightRailCollapsed", this.state.rightRailCollapsed);
-          return;
-        }
-        case "SetRightOverlay":
-          this.update({ rightOverlayOpen: Boolean(value) });
-          return;
-        case "SetRightRailWidth":
-          this.update({ rightRailWidth: Number(value) });
-          savePreference("rightRailWidth", value);
-          return;
-        case "SetConversationWidth":
-          this.update({ conversationWidth: Number(value) });
-          savePreference("conversationWidth", value);
-          return;
-        case "ShowToast":
-          this.toast(action.text ?? value, action.kind);
-          return;
-        case "DismissToast":
-          this.update({ toast: null });
-          return;
-        case "OpenCreateProjectDialog":
-          this.update({
-            popup: { type: "createProject" },
-            showWorkspaceDropdown: false,
-          });
-          return;
-        case "OpenRemoteConnectDialog":
-          if (
-            !this.state.projects.some(
-              (p) => p.id === (action.projectId ?? value),
-            )
-          )
-            return;
-          this.update({
-            popup: {
-              type: "remoteConnect",
-              projectId: action.projectId ?? value,
-              error: action.error,
-              endpoint: action.endpoint,
-              transport: action.transport,
-            },
-            showWorkspaceDropdown: false,
-          });
-          return;
-        case "SelectDraftWorkspace": {
-          const flavor: ConversationHostFlavor =
-            value?.kind === "browser_sandbox" ? "browser_sandbox" : "chat_only";
-          // A mode choice always starts a new immutable conversation identity.
-          const existing = !!this.state.sessionId;
-          if (existing) this.newChat(false);
-          const oldId = existing ? null : this.draftConversationId;
-          const changed = this.draftFlavor() !== flavor;
-          if (existing || changed || !oldId) {
-            this.hostAttempt++;
-            this.draftConversationId = crypto.randomUUID();
-            this.browserPrepared = null;
-            this.browserPreparation = null;
-          }
-          try {
-            localStorage.setItem(
-              "microcrab.host-project.v2:" +
-                hostPreferenceScope(this.api.base, state.authSession),
-              "",
-            );
-          } catch {
-            // Workspace selection does not require persistent preferences.
-          }
-          try {
-            localStorage.setItem(
-              "microcrab.conversation-flavor.v1:" + this.hostScope(),
-              flavor,
-            );
-          } catch {}
-          this.draftConversationId ??= crypto.randomUUID();
-          this.update({
-            draftWorkspace: { kind: flavor },
-            showWorkspaceDropdown: false,
-          });
-          const defaultsCycle = this.lifecycle;
-          await this.refreshDraftDefaults();
-          if (defaultsCycle !== this.lifecycle || this.draftFlavor() !== flavor)
-            return;
-          if (changed && oldId)
-            await this.api.disconnectBrowserConversation(oldId);
-          await this.connectBrowserConversation(this.draftConversationId, true);
-          return;
-        }
-        case "OpenSettings":
-          this.update({ popup: { type: "settings", tab: "backend" } });
-          return;
-        case "SetSettingsTab":
-          this.update({ popup: { ...state.popup, tab: value } });
-          return;
-        case "OpenProjectSettings": {
-          const projectId = String(value ?? action.projectId ?? "");
-          const tab = action.tab ?? "host";
-          this.update({
-            popup: { type: "projectSettings", projectId, tab },
-            menuProject: null,
-          });
-          return;
-        }
-        case "SetProjectSettingsTab":
-          if (state.popup.type !== "projectSettings") return;
-          this.update({ popup: { ...state.popup, tab: value } });
-          return;
-        case "SetLocale": {
-          const locale = normalizeLocalePreference(value);
-          savePreference("locale", locale);
-          const resolvedLocale = syncLocaleFromPreference(locale);
-          this.update({ locale, resolvedLocale });
-          return;
-        }
-        case "OpenSearch":
-          this.update({ popup: { type: "search", query: "" } });
-          return;
-        case "SetSearchQuery":
-          this.update({ popup: { ...state.popup, query: value } });
-          return;
-        case "SelectSearchSession":
-          this.update({ popup: { type: "none" } });
-          return await this.attach(value);
-        case "OpenModelSelect":
-          this.update({ popup: { type: "modelSelect", query: "" } });
-          return;
-        case "SetModelSearchQuery":
-          this.update({ popup: { ...state.popup, query: value } });
-          return;
-        case "ToggleWorkspaceDropdown":
-          this.update({ showWorkspaceDropdown: !state.showWorkspaceDropdown });
-          return;
-        case "CloseDropdowns":
-          this.update({
-            showWorkspaceDropdown: false,
-            showRunningToolsMenu: false,
-            showSubagentsMenu: false,
-          });
-          return;
-        case "CopyText":
-          await navigator.clipboard.writeText(value);
-          return;
-        case "SelectPluginTab": {
-          const plugin = this.plugins.registry
-            ?.getSnapshot()
-            .find(
-              (entry) =>
-                entry.manifest.id === value &&
-                entry.manifest.targets.includes("session-tab"),
-            );
-          if (
-            state.sessionId &&
-            plugin &&
-            !(
-              state.popup.type === "subagentDetail" &&
-              state.popup.parentId === state.sessionId
-            ) &&
-            this.plugins.registry?.isEnabled(value, state.sessionId)
-          )
-            this.update({
-              viewMode: "chat",
-              sessionPluginTab: { sessionId: state.sessionId, pluginId: value },
-            });
-          return;
-        }
-        case "SelectViewTab":
-          if (
-            value === "chat" ||
-            value === "trajectory" ||
-            ((value === "state" || value === "prompt") &&
-              state.sessionId &&
-              state.popup.type !== "subagentDetail")
-          )
-            this.update({ viewMode: value, sessionPluginTab: null });
-          return;
-        case "ToggleRunningToolsMenu":
-          this.update({ showRunningToolsMenu: !state.showRunningToolsMenu });
-          return;
-        case "ToggleSubagentsMenu":
-          this.update({ showSubagentsMenu: !state.showSubagentsMenu });
-          if (!state.showSubagentsMenu) void this.loadChildren();
-          return;
-        case "ToggleBlockFold": {
-          const block = state.transcript.blocks.find((b) => b.id === value);
-          if (block)
-            block.fold = block.fold === "collapsed" ? "expanded" : "collapsed";
-          break;
-        }
-        case "ToggleTurnFold":
-        case "ToggleRoundFold": {
-          const field =
-            action.type === "ToggleTurnFold" ? "turnFolds" : "roundFolds";
-          state.transcript[field][value] =
-            state.transcript[field][value] === "collapsed"
-              ? "expanded"
-              : "collapsed";
-          break;
-        }
-        case "SetRoundAccordion":
-          state.transcript.roundAccordion[action.turnId] = value;
-          break;
         default:
           // TODO(native-ui-actions): map remaining inherited actions to capability-owned APIs.
           throw new CommandError(
@@ -7997,7 +4297,6 @@ export class AppStore {
             }),
           );
       }
-      this.update({ transcript: { ...state.transcript } });
     } catch (error) {
       reportDiagnostic("store", action.type, error);
       if (

@@ -222,11 +222,14 @@ test("active selection uses PUT and canonical provider identity survives reload"
   await page.locator(".composer-model-pill").click();
   await page.getByRole("button", { name: /^选择模型\.\.\./ }).click();
   await expect(
-    page.locator('.model-item-row[data-selected="true"]'),
+    page.locator('.model-recent-row[data-selected="true"]'),
   ).toContainText("Model A");
   await expect(
-    page.locator('.model-item-row[data-selected="true"]'),
+    page.locator('.model-recent-row[data-selected="true"]'),
   ).toHaveCount(1);
+  await expect(
+    page.locator('.model-item-row[data-selected="true"]'),
+  ).toHaveCount(0);
   expect(
     backend.requests.filter(
       (r) => r.method === "POST" && r.path === "/api/v1/sessions",
@@ -539,3 +542,71 @@ for (const applied of ["configured", "unknown"] as const) {
     );
   });
 }
+
+test("composer model recents keep provider identity and hide while searching", async ({ page }) => {
+  await selectionBackend(page);
+  await page.goto("/");
+  await pickModel(page, "Model A");
+  await pickModel(page, "Model B");
+  await page.locator(".composer-model-pill").click();
+  await page.getByRole("button", { name: /^选择模型\.\.\./ }).click();
+  await expect(page.getByTestId("model-recent-item")).toHaveText([
+    /Model B/,
+    /Model A/,
+  ]);
+  await expect(page.locator('.model-recent-row[data-selected="true"]')).toHaveCount(1);
+  await expect(page.locator('.model-recent-row[data-selected="true"]')).toContainText("Model B");
+  await expect(page.locator('.model-item-row[data-selected="true"]')).toHaveCount(0);
+  await page.locator(".model-search-input").fill("provider-a");
+  await expect(page.getByTestId("model-recent-item")).toHaveCount(0);
+  await page.locator(".model-search-input").press("Escape");
+
+  const models = Array.from({ length: 10 }, (_, index) => ({
+    id: `recent-${index}`,
+    name: `Recent ${index}`,
+    provider_id: "provider-recents",
+    variants: [],
+  }));
+  await page.route("**/api/v1/models", (route) =>
+    route.fulfill({
+      json: {
+        default_model_selection: { provider_id: "provider-b", model: "shared" },
+        items: [
+          { id: "shared", name: "Model B", provider_id: "provider-b", variants: [] },
+          ...models,
+        ],
+      },
+    }),
+  );
+  await page.evaluate((items) => {
+    const storageKey = Object.keys(localStorage).find((key) =>
+      key.startsWith("microcrab.recent-models.v1:"),
+    );
+    if (!storageKey) throw Error("Expected recents for the authenticated owner");
+    localStorage.setItem(storageKey, JSON.stringify([
+      JSON.stringify(["provider-b", "shared", null]),
+      JSON.stringify(["provider-recents", "unavailable", null]),
+      ...items.map((item) => JSON.stringify([item.provider_id, item.id, null])),
+    ]));
+  }, models);
+  await page.reload();
+  await expect(page.locator(".composer-model-pill")).toContainText("Model B");
+  await page.locator(".composer-model-pill").click();
+  await page.getByRole("button", { name: /^选择模型\.\.\./ }).click();
+  const recents = page.getByTestId("model-recent-item");
+  await expect(recents).toHaveCount(8);
+  await expect(recents.first()).toContainText("Model B");
+  await expect(recents.first()).toHaveAttribute("data-selected", "true");
+  await expect(recents.last()).toContainText("Recent 6");
+  await expect(page.getByTestId("model-item")).toHaveCount(3);
+  await recents.last().click();
+  await expect(page.locator(".composer-model-pill")).toContainText("Recent 6");
+  const storedFirst = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((value) =>
+      value.startsWith("microcrab.recent-models.v1:"),
+    );
+    return key ? JSON.parse(localStorage.getItem(key) ?? "[]")[0] : undefined;
+  });
+  expect(storedFirst).toBe(JSON.stringify(["provider-recents", "recent-6", null]));
+
+});

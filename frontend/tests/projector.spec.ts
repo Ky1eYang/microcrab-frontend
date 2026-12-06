@@ -41,15 +41,15 @@ const snapshot: NativeSnapshot = {
   history: null,
   usage: null,
 };
-const event = (phase: string, text?: string): NativeEvent => ({
-  v: 1,
-  type: "event",
+const event = (phase: string, text?: string) => ({
+  v: 1 as const,
+  type: "event" as const,
   subscription_id: "sub",
   generation: "g1",
   sequence: 1,
   session_id: "s1",
-  event: "model_observation",
-  data: { operation_id: "op1", call_id: "call1", phase, text },
+  event: "model_observation" as const,
+  data: { operation_id: "op1", epoch: 0, turn: 1, round: 1, call_id: "call1", phase, text },
 });
 test("subscription generation and sequence are independent from object revision", () => {
   const subscription: NativeSubscription = {
@@ -190,8 +190,9 @@ const observed = (
   round: number,
   phase: string,
   extra: Record<string, unknown> = {},
-): NativeEvent => ({
+) => ({
   ...event(phase),
+  event: "model_observation" as const,
   data: {
     operation_id: `op${turn}`,
     epoch: 0,
@@ -576,14 +577,14 @@ test("reused model/tool IDs in distinct rounds keep partial arguments and thinki
     }),
   );
   const cards = t.blocks.filter((b) => b.kind === "tool");
-  expect(cards.map((b) => b.tool.input)).toEqual([
+  expect(cards.map((b) => b.tool?.input)).toEqual([
     { path: "first" },
     { path: "second" },
   ]);
   expect(new Set(cards.map((b) => b.id)).size).toBe(2);
   const progress = {
     ...observed(1, 2, "completed"),
-    event: "tool",
+    event: "tool" as const,
     data: {
       operation_id: "op1",
       epoch: 0,
@@ -594,8 +595,8 @@ test("reused model/tool IDs in distinct rounds keep partial arguments and thinki
     },
   };
   applyEvent(t, progress);
-  expect(cards[0].tool.status).toBe("running");
-  expect(cards[1].tool.status).toBe("completed");
+  expect(cards[0]!.tool?.status).toBe("running");
+  expect(cards[1]!.tool?.status).toBe("completed");
   applyEvent(t, observed(1, 2, "invalidated"));
   expect(
     t.blocks.filter((b) => b.kind === "reasoning").map((b) => b.payload.text),
@@ -659,7 +660,7 @@ test("stream and session identity cannot mutate retained history when call IDs r
   applyEvent(t, {
     ...observed(2, 1, "reasoning_delta", { text: "second" }),
     data: {
-      ...(observed(2, 1, "reasoning_delta").data as object),
+      ...observed(2, 1, "reasoning_delta").data,
       operation_id: "new-operation",
       epoch: 1,
       text: "second",

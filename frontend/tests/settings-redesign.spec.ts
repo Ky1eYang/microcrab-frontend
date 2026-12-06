@@ -18,7 +18,7 @@ const provider = (id = "user:alpha"): PublicProvider => ({
   endpoint: "https://provider.example/v1",
   auth: "bearer",
   timeout_ms: 60000,
-  max_response_bytes: 1048576,
+  max_request_bytes: 1048576,
   api_key_configured: true,
   models: [{ id: "manual-a" }],
   discovered: [
@@ -49,9 +49,15 @@ function settings() {
   };
 }
 async function open(page: Page, tab = "模型服务商") {
-  await page.getByRole("button", { name: "Test User", exact: true }).click();
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: tab, exact: true }).click();
+  await expect(page.getByTestId("composer").locator("textarea")).toBeVisible();
+  const railMenu = page.locator('.shell [data-testid="header-open-rail"]');
+  if (await railMenu.isVisible()) await railMenu.click();
+  await page.locator('.shell [data-testid="nav-dashboard"]').filter({ visible: true }).first().click();
+  const dashMenu = page.locator('[data-testid="dashboard"] [data-testid="header-open-rail"]');
+  if (await dashMenu.isVisible()) await dashMenu.click();
+  await page.getByTestId("dashboard-nav-settings").click();
+  const section = tab === "模型服务商" ? "providers" : "defaults";
+  await page.getByTestId(`console-settings-tab-${section}`).click();
 }
 async function setup(page: Page, items = [provider(), provider("user:beta")]) {
   await nativeBackend(page);
@@ -87,19 +93,57 @@ test("private Providers are reachable without editing or copying a startup Provi
     name: "Startup Gateway",
     scope: "admin",
     read_only: true,
+    models: [],
     revision: 0,
   };
   const items = [shared, provider()];
   const { writes } = await setup(page, items);
+  await page.route("**/api/v1/providers/gateway", async (route) => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    expect(route.request().method()).toBe("PUT");
+    expect(body).not.toHaveProperty("provider");
+    expect(body).not.toHaveProperty("api_key");
+    Object.assign(shared, {
+      models: body.models,
+      revision: shared.revision + 1,
+    });
+    await route.fulfill({ json: shared });
+  });
+  await page.route("**/api/v1/providers/gateway/discover", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    Object.assign(shared, {
+      discovered: [
+        ...shared.discovered,
+        { id: "shared-refreshed", name: "Shared Refreshed" },
+      ],
+      revision: shared.revision + 1,
+    });
+    await route.fulfill({ json: shared });
+  });
   // The actual Server lists startup Providers first.
   await expect(page.getByTestId("provider-id")).toHaveValue("user:alpha");
   await expect(page.getByTestId("provider-save")).toBeEnabled();
   await page.locator('[data-provider-id="gateway"]').click();
   await expect(page.getByTestId("provider-save")).toBeDisabled();
-  await expect(page.getByTestId("provider-discover")).toBeDisabled();
+  await expect(page.getByTestId("provider-discover")).toBeEnabled();
+  await expect(page.getByTestId("provider-models-save")).toBeEnabled();
   await expect(page.getByTestId("providers-settings")).toContainText(
     "创建独立的私有配置",
   );
+  await page.getByTestId("provider-discover").click();
+  await expect(page.getByTestId("provider-discovered").getByRole("status")).toHaveText(
+    "模型发现完成，共发现 2 个模型。",
+  );
+  await expect(model(page, "shared-refreshed")).toBeVisible();
+  await model(page, "shared-refreshed").locator(".mc-state-btn").click();
+  await page.getByTestId("provider-models-save").click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({
+    expected_revision: 1,
+    models: [{ id: "shared-refreshed", disabled: true }],
+  });
+  writes.length = 0;
 
   await page.route("**/api/v1/providers/user%3Agateway", async (route) => {
     const body = route.request().postDataJSON();
@@ -133,12 +177,15 @@ test("private Providers are reachable without editing or copying a startup Provi
   await page.getByTestId("provider-id").fill("gateway");
   await page.getByTestId("provider-name").fill("My Gateway");
   await page.getByTestId("provider-endpoint").fill("https://mine.example/v1");
+  await page.getByTestId("provider-add-header").click();
+  await page.getByTestId("provider-header-name-0").fill("User-Agent");
+  await page.getByTestId("provider-header-value-0").fill("pi-agent");
   await page.getByTestId("provider-save").click();
   await expect(page.getByTestId("provider-id")).toHaveValue("user:gateway");
   await expect(page.getByTestId("provider-id")).toBeDisabled();
   expect(writes[0]).toMatchObject({
     expected_revision: 0,
-    provider: { models: [] },
+    provider: { models: [], headers: { "User-Agent": "pi-agent" } },
   });
   expect(writes[0]).not.toHaveProperty("api_key");
 
@@ -213,6 +260,62 @@ test("active model ID editor survives search mismatch and duplicate validation r
   await expect(
     page.locator('[data-validation-path="provider.models[1].id"]'),
   ).toHaveAttribute("aria-invalid", "true");
+});
+
+test("model discovery reports progress, preserves the catalog on failure, and accepts an empty result", async ({
+  page,
+}) => {
+  const previous = provider();
+  await setup(page, [previous]);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const discoverUrl = "**/api/v1/providers/user%3Aalpha/discover";
+  await page.route(discoverUrl, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ expected_revision: 3 });
+    await pending;
+    await route.fulfill({
+      status: 400,
+      json: {
+        error: {
+          code: "discovery_failed",
+          message: "discovery_status: openai-compatible model discovery rejected with HTTP 403",
+          retryable: false,
+          details: { response_body: "fixture-only-provider-response" },
+        },
+      },
+    });
+  });
+  const catalog = page.getByTestId("provider-discovered");
+  const discover = catalog.getByTestId("provider-discover");
+  const status = catalog.getByRole("status");
+  const alert = catalog.getByRole("alert");
+  await expect(model(page, "catalog-a")).toBeVisible();
+  await discover.click();
+  await expect(status).toHaveText("正在发现模型…");
+  await expect(discover).toBeDisabled();
+  await expect(model(page, "catalog-a")).toBeVisible();
+  release();
+  await expect(alert).toHaveText(
+    "模型发现失败。discovery_status: openai-compatible model discovery rejected with HTTP 403",
+  );
+  await expect(catalog).not.toContainText("fixture-only-provider-response");
+  await expect(status).toBeEmpty();
+  await expect(model(page, "catalog-a")).toBeVisible();
+  await expect(model(page, "manual-a")).toBeVisible();
+  await expect(discover).toBeEnabled();
+
+  await page.route(discoverUrl, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ expected_revision: 3 });
+    Object.assign(previous, { revision: 4, discovered: [] });
+    await route.fulfill({ json: previous });
+  });
+  await discover.click();
+  await expect(status).toHaveText("模型发现完成，共发现 0 个模型。");
+  await expect(alert).toHaveCount(0);
+  await expect(model(page, "catalog-a")).toHaveCount(0);
+  await expect(model(page, "manual-a")).toBeVisible();
 });
 
 test("provider collapse keeps drafts, delayed reload cannot erase typed draft or new-provider intent", async ({
@@ -297,13 +400,15 @@ test("mutation blocks provider selection and model writes; read-only disclosure 
   release();
   await expect(page.locator('[data-provider-id="admin"]')).toBeEnabled();
   await page.locator('[data-provider-id="admin"]').click();
+  await expect(page.getByTestId("provider-name")).toBeDisabled();
   const row = model(page, "catalog-a");
   await row
     .getByRole("button", { name: "编辑覆盖 · catalog-a", exact: true })
     .click();
-  await expect(row.getByLabel("模型名称", { exact: true })).toBeDisabled();
-  await expect(row.getByTestId("provider-model-row")).toHaveCount(0);
-  await expect(row.locator(".mc-state-btn")).toBeDisabled();
+  await expect(row.getByLabel("模型名称", { exact: true })).toBeEnabled();
+  await expect(row).not.toHaveAttribute("data-testid", "provider-model-row");
+  await expect(row.getByLabel("模型端点覆盖（可选）", { exact: true })).toHaveCount(0);
+  await expect(row.locator(".mc-state-btn")).toBeEnabled();
   expect(writes).toHaveLength(1);
 });
 
@@ -425,9 +530,7 @@ for (const width of [1440, 390])
         path: join(evidence, `providers-${width}-${theme}.png`),
         fullPage: true,
       });
-      await page
-        .getByRole("button", { name: "会话默认设置", exact: true })
-        .click();
+      await page.getByTestId("console-settings-tab-defaults").click();
       for (const field of LIMIT_FIELDS)
         await expect(page.getByTestId(`limit-${field}`)).toHaveCount(1);
       await page.locator(".limits-groups-stack").scrollIntoViewIfNeeded();

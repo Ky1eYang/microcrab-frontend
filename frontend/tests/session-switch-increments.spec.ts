@@ -245,3 +245,60 @@ test("a sequence gap resumes from the held boundary instead of reloading cold", 
   expect(resume.searchParams.has("after_message_id")).toBe(false);
   await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
 });
+
+test("ordered Session increments retain rows while the session list is ahead", async ({ page }) => {
+  const backend = await nativeBackend(page);
+  await page.goto("/#session/s1");
+  await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
+  await expect.poll(() => backend.listWatched()).toBe(true);
+  const before = attaches(backend).length;
+  const snapshot = backend.snapshot();
+  const newer = { ...snapshot.session, revision: snapshot.session.revision + 1, title: "更新后的会话" };
+  backend.listEvent("sessions.changed", { op: "upsert", session: newer }, "s1");
+  await expect(row(page, newer.title)).toBeVisible();
+
+  const first = { id: "live-first", role: "assistant", text: "First ordered row", parts: [], tool_calls: [] };
+  const second = { ...first, id: "live-second", text: "Second ordered row" };
+  const ids = snapshot.messages.map((message) => message.id);
+  backend.event("blocks.upsert", { ids: [...ids, first.id], messages: [first] });
+  backend.event("session.meta", { session: newer });
+  backend.event("blocks.upsert", { ids: [...ids, first.id, second.id], messages: [second] });
+
+  await expect(page.getByText(first.text, { exact: true })).toBeVisible();
+  await expect(page.getByText(second.text, { exact: true })).toBeVisible();
+  expect(attaches(backend)).toHaveLength(before);
+});
+
+test("a delayed gap after a hinted resume requests a fresh Session page and keeps the draft", async ({ page }) => {
+  const backend = await nativeBackend(page);
+  const snapshot = backend.snapshot();
+  snapshot.history_view = {
+    lineage: "resume-then-refresh",
+    epoch: 0,
+    start_cursor: 0,
+    end_cursor: 2,
+    message_count: 2,
+    turns: [],
+  };
+  await page.goto("/#session/s1");
+  const history = page.getByText("历史回答", { exact: true });
+  await expect(history).toBeVisible();
+  const composer = page.getByTestId("composer").locator("textarea");
+  await composer.fill("Unsent draft across recovery");
+  const before = attaches(backend).length;
+  backend.event("resync_required", {});
+  await expect.poll(() => attaches(backend).length).toBe(before + 1);
+  await expect.poll(() => !!backend.connection(backend.sessionSockets.at(-1)!)?.subscription).toBe(true);
+  const resumed = new URL(backend.sessionSockets.at(-1)!.url());
+  expect(resumed.searchParams.get("history_lineage")).toBe(snapshot.history_view.lineage);
+  backend.event("session", { ...snapshot.session, title: "Resume is applying events" });
+  await expect(row(page, "Resume is applying events")).toBeVisible();
+  await page.waitForTimeout(5_001);
+  backend.event("session", snapshot.session, 2);
+  await expect.poll(() => attaches(backend).length).toBe(before + 2);
+  const refreshed = new URL(backend.sessionSockets.at(-1)!.url());
+  expect(refreshed.searchParams.has("history_lineage")).toBe(false);
+  await expect(history).toBeVisible();
+  await expect(composer).toHaveValue("Unsent draft across recovery");
+  expect(backend.commands.filter((command) => command.method === "turn.queue")).toHaveLength(0);
+});

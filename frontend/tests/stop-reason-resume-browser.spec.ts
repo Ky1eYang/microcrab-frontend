@@ -58,7 +58,7 @@ test("cancelled Host receipt shows a neutral chat notice and empty cancelled req
   for (const record of graphFixture.frames)
     backend.event("model_observation", {
       ...record.event,
-      archive_sequence: record.sequence,
+      live_revision: record.sequence,
       attempt_id: record.attempt_id,
     });
   const thinking = page.getByTestId("think-block");

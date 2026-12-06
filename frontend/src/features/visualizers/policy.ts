@@ -275,7 +275,8 @@ export function safeMermaid(source: string): boolean {
     /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?)\b/.test(
       source.trim(),
     ) &&
-    !/%%|<|\b(?:click|href|link|style|classDef|linkStyle|init|config|image|icon)\b|(?:https?|data|javascript|file|blob):|\/\//i.test(
+    // Mermaid's bidirectional edge starts with `<`. Other uses remain blocked.
+    !/%%|<(?!-->)|\b(?:click|href|link|style|classDef|linkStyle|init|config|image|icon)\b|(?:https?|data|javascript|file|blob):|\/\//i.test(
       source,
     ) &&
     (source.match(/--|==|->|\[|\(/g)?.length ?? 0) <= 240

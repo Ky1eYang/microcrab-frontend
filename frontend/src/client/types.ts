@@ -34,6 +34,12 @@ export interface NativeModelCatalog {
 
 export type ConversationHostFlavor = "chat_only" | "browser_sandbox";
 
+export interface ModelOutputTokenBudget {
+  configured: number;
+  effective: number;
+  cap_source: "provider" | "administrator_ceiling" | "administrator" | "owner" | "project" | "session" | null;
+}
+
 export interface NativeSession {
   /** Present only when an actual conversation Host grant exists. */
   host_flavor?: ConversationHostFlavor;
@@ -58,6 +64,7 @@ export interface NativeSession {
   applied_model_selection?: NativeModelSelection | null;
   turn_model_selection?: NativeModelSelection | null;
   pending_model_change?: boolean;
+  output_token_budget?: ModelOutputTokenBudget | null;
   created_at_ms: number;
   updated_at_ms: number;
   revision: number;
@@ -78,6 +85,7 @@ export interface NativeToolDiagnostic {
   operation_effects?: string | null;
   message?: string;
   reason?: string | null;
+  user_reason?: string | null;
   json_line?: number | null;
   json_column?: number | null;
   evidence_id?: string | null;
@@ -124,7 +132,7 @@ export interface NativeExecutionContentPage {
   revision: number;
   available: boolean;
 }
-export type ToolPresentation = "coding-file" | "message-receipt" | "view-image" | "plugin-artifact";
+export type ToolPresentation = "coding-file" | "message-receipt" | "reference" | "plugin-artifact";
 
 export interface NativeExecution {
   presentation?: ToolPresentation;
@@ -133,10 +141,14 @@ export interface NativeExecution {
   output_availability?: "none" | "retained" | "released";
   arguments_available?: boolean;
   result_available?: boolean;
-  capabilities: { input: boolean };
+  capabilities?: { input: boolean };
   execution_id: number;
   session_id: string;
   call_id: string;
+  operation_id?: string;
+  epoch?: number;
+  turn?: number;
+  round?: number;
   tool: string;
   agent: string;
   mode: string | null;
@@ -169,6 +181,12 @@ export interface NativePart {
     | { type: "data"; media_type: string; data: number[] }
     | { type: "attachment"; attachment_id: string }
     | { type: "url"; url: string };
+}
+export interface NativeAttachmentPart {
+  type: "attachment";
+  attachment_type: "audio" | "video" | "binary";
+  media_type: string;
+  data: readonly number[];
 }
 export interface HistoryPosition {
   epoch: number;
@@ -209,7 +227,7 @@ export interface NativeMessage {
   id: string;
   role: "user" | "assistant" | "tool";
   text: string | null;
-  parts: NativePart[];
+  parts: (NativePart | NativeAttachmentPart)[];
   tool_calls: {
     id: string;
     name: string;
@@ -242,6 +260,9 @@ export interface NativeChildSummary {
   name: string;
   status: string;
   availability: "persisted" | "pending" | "unavailable";
+  editable?: boolean;
+  controlling_session_id?: string;
+  history_path?: string;
 }
 export interface NativeChildren {
   parent_session_id: string;
@@ -252,9 +273,8 @@ export interface NativeChildren {
 export interface NativeChildDetail extends NativeChildSummary {
   display?: NativeSnapshot["display"];
   /** Client-only display hydration; never serialized into a model message. */
-  display_records?: NativeDisplayRecord[];
-  display_graph_pages?: import("./display-graph").DisplayGraphEnvelope[];
-  display_coverage?: NativeDisplayPage["coverage"];
+  display_blocks?: NativeDisplayBlockSlice[];
+  display_coverage?: "available" | "missing" | "unavailable";
   history_view?: NativeHistoryView;
   parent_session_id: string;
   messages: NativeMessage[];
@@ -283,6 +303,8 @@ export interface PermissionProposalView extends PermissionProposal {
   disabled: boolean;
   observer: boolean;
   submitting: boolean;
+  serverClockOffsetMs?: number;
+  localDeadlineMs?: number;
 }
 export interface PermissionRequest {
   presentation?: ToolPresentation;
@@ -333,7 +355,55 @@ export interface PermissionSettled {
   source?: "user" | "review" | "unavailable" | "cancelled" | "timeout";
   review_reason?: string | null;
   reason?: string | null;
+  user_reason?: string | null;
   remembered?: boolean;
+}
+export interface DelegatedGrant {
+  grant_id: string;
+  delegate_call_id: string;
+  child_session_id: string;
+  target_agent: string;
+  target_mode: string;
+  project_id?: string | null;
+  parent_controller_id: number;
+  parent_revision: number;
+  rules: Permission[];
+  revoked: boolean;
+}
+export interface ChildPermissionProjection {
+  revision: number;
+  editable: boolean;
+  controlling_session_id: string;
+  parent_session_id: string;
+  child_id: string;
+  agent: string;
+  mode?: string | null;
+  interaction?: "persistent" | "return" | null;
+  status: string;
+  effective_permissions: {
+    inherited?: Record<string, unknown> | null;
+    overrides: Permission[];
+    active_delegated_grants: DelegatedGrant[];
+  };
+  inherited_rules?: Record<string, unknown> | null;
+  user_overrides: Permission[];
+  delegated_grants: DelegatedGrant[];
+  recorded_decisions: PermissionSettled[];
+}
+export interface ChildStatusEvent {
+  parent_session_id: string;
+  controlling_session_id?: string;
+  child_id: string;
+  name?: string;
+  target?: string;
+  execution_id?: number;
+  call_id?: string;
+  status: string;
+  interaction?: "persistent" | "return" | null;
+  mode?: string | null;
+  accepts_user_input?: boolean;
+  editable?: boolean;
+  history_path?: string;
 }
 export interface PermissionRequests {
   decisions?: PermissionSettled[];
@@ -344,11 +414,14 @@ export interface PermissionRequests {
   interactive_ask: boolean;
   remembered_grants: false;
   executor_connected: boolean;
+  server_now_ms?: number;
 }
 export interface PermissionRequestView extends PermissionRequest {
   disabled: boolean;
   observer: boolean;
   submitting: boolean;
+  serverClockOffsetMs?: number;
+  localDeadlineMs?: number;
 }
 export interface RoundLimitRequest {
   request_id: string;
@@ -459,6 +532,9 @@ export interface NativeOperation {
   status:
     | "accepted"
     | "running"
+    | "applied"
+    | "rejected"
+    | "recovery_pending"
     | "completed"
     | "cancelled"
     | "failed"
@@ -630,9 +706,10 @@ export interface NativePartialOutput {
   epoch: number;
   turn: number | null;
   round: number | null;
-  text: string;
+  text?: string;
   reasoning?: string;
   truncated?: boolean;
+  display_ref?: { attempt_id: string; high_water: number };
 }
 export interface NativeHistoryView {
   lineage: string;
@@ -672,20 +749,38 @@ export interface NativeDisplayRecord {
   attempt_id: string;
   event: NativeDisplayObservation;
 }
-export interface NativeDisplayPage {
-  graph?: import("./display-graph").DisplayGraphEnvelope;
-  records: NativeDisplayRecord[];
-  high_water: number;
-  next_cursor: number | null;
+export interface NativeDisplayBlockSlice {
+  block: import("./display-graph").DisplayBlockIdentity;
+  message_id: string | null;
+  offset: number;
+  total_bytes: number;
+  text: string;
+  revision: number;
+  stamp: {
+    call_id?: string;
+    operation_id?: string;
+    epoch?: number;
+    turn?: number;
+    round?: number;
+    tool_name?: string;
+    tool_id?: string;
+  } | null;
+}
+export interface NativeDisplayBlockPage {
   history_lineage: string;
-  coverage: "available" | "missing" | "unavailable";
+  coverage: "available" | "preparing" | "unavailable";
+  blocks: NativeDisplayBlockSlice[];
+  next_cursor: { block_id: string; offset: number } | null;
+  messages?: Record<string, NativeDisplayMessageEvidence> | null;
 }
-export interface NativeDisplayBatch extends NativeDisplayPage {
-  after: number;
-  scanned_through: number;
-  child_session_id?: string | null;
-  error?: { code: string; message: string };
-}
+export type NativeDisplayMessageEvidence = Partial<Pick<NativeMessage,
+  "canonical_source_id" | "response_completed_at_ms" | "submission_operation_id" |
+  "execution_id" | "execution_session_id" | "execution_call_source_id" |
+  "execution_call_index" | "execution_status"
+>> & {
+  calls?: { slot: number; call_id: string; execution_id: number;
+    execution_status?: NativeMessage["execution_status"] }[];
+};
 export interface DisplayReplayAttempt {
   event: NativeDisplayObservation;
   chunks: Record<number, string>;
@@ -703,7 +798,23 @@ export interface DisplayReplayState {
   seen: Record<number, true>;
   attempts: Record<string, DisplayReplayAttempt>;
 }
+export interface HistoryTransition {
+  operation_id: string;
+  expected_checkpoint_id: string;
+  committed_checkpoint_id: string;
+  direction: "undo" | "redo";
+  previous_lineage: string;
+  lineage: string;
+  retained_message_id?: string | null;
+}
 export interface NativeSnapshot {
+  history_transition?: HistoryTransition | null;
+  history_recovery_error?: {
+    code: string;
+    stage: string;
+    format?: number;
+    required_format?: number;
+  } | null;
   display?: {
     high_water: number;
     coverage: "available" | "missing" | "unavailable";
@@ -728,10 +839,44 @@ export interface NativeSnapshot {
   superseded_failure_operation_ids?: string[];
   history: unknown;
   history_available?: { undo: boolean; redo: boolean } | null;
+  travel_failure?: TravelFailureRecord | null;
   usage: unknown;
   state?: unknown;
   state_omitted?: boolean;
   client_tools?: unknown;
+}
+
+export interface MutationInvocation {
+  epoch_id: number;
+  turn_id: number;
+  round_id: number;
+  call_id: string;
+  tool_name: string;
+}
+
+export interface HostEffectReceipt {
+  sequence: number;
+  kind: string;
+  paths: string[];
+  status: "committed" | "partial_move" | "failed" | "uncertain";
+  version?: string | null;
+  bytes: number;
+  source_removed?: boolean;
+  destination_written?: boolean;
+  diagnostic?: string | null;
+}
+
+export interface TravelFailureRecord {
+  operation_id: string;
+  direction: "undo" | "redo";
+  expected_head: string;
+  target_head: string;
+  failed_invocation: MutationInvocation;
+  last_verified_step?: number | null;
+  known_effects?: HostEffectReceipt[];
+  uncertain_effects?: HostEffectReceipt[];
+  failure_code: string;
+  failure_message: string;
 }
 /** Closed wire vocabulary matching server manager/hub.rs SessionRuntimeEvent.
  * Payloads without a frontend DTO remain unknown, as the server owns their facts. */
@@ -747,20 +892,7 @@ export type SessionEventFrame =
   | { event: "turn"; data: NativeOperation }
   | { event: "tool"; data: Record<string, unknown> }
   | { event: "model_observation"; data: NativeDisplayObservation }
-  | { event: "display.batch"; data: NativeDisplayBatch }
-  | { event: "display.settled"; data: NativeDisplayBatch }
-  | {
-      event: "display.fragment";
-      data: {
-        id: string;
-        index: number;
-        last: boolean;
-        text: string;
-        event: "display.batch" | "display.settled";
-        history_lineage: string;
-        child_session_id?: string | null;
-      };
-    }
+  | { event: "display.dirty"; data: { attempt_id?: string | null } }
   | { event: "display.unavailable"; data: unknown }
   | { event: "executions.updated"; data: { items: NativeExecution[] } }
   | { event: "statistics.updated"; data: NativeStatistics }
@@ -816,6 +948,8 @@ export type SessionEventFrame =
   | { event: "audit.available"; data: unknown }
   | { event: "child.display.available"; data: unknown }
   | { event: "child.display.unavailable"; data: unknown }
+  | { event: "child.status"; data: ChildStatusEvent }
+  | { event: "child.permission.updated"; data: ChildPermissionProjection }
   | { event: "host_detached"; data: { readiness?: NativeHostReadiness } }
   | { event: "host_connection"; data: unknown }
   | {
@@ -935,7 +1069,6 @@ export interface SessionWorkspace {
   host?: string;
   port?: number;
   user?: string;
-  [key: string]: any;
 }
 export interface SessionView {
   hostFlavor?: ConversationHostFlavor;
@@ -945,19 +1078,25 @@ export interface SessionView {
   parentID?: string | null;
   projectID: string | null;
   directory?: string | null;
+  workspacePath?: string;
   hostKind?: string;
   reachable?: boolean | null;
   status: string;
   agent?: string;
-  model?: any;
+  mode?: string | null;
+  model?: { id: string; providerId?: string; variant?: string | null } | null;
   appliedModelSelection?: NativeModelSelection | null;
   turnModelSelection?: NativeModelSelection | null;
   pendingModelChange?: boolean;
+  outputTokenBudget?: ModelOutputTokenBudget | null;
+  revision?: number;
+  archived?: boolean;
   time?: { created?: number | null; updated?: number | null } | null;
   queueDepth?: number;
   lastActiveAt?: number;
   workspace?: SessionWorkspace;
-  [key: string]: any;
+  clientWorkspace?: { source?: string } | null;
+  hostLease?: { status?: string } | null;
 }
 export interface QueuedItem {
   inboxId?: string;
@@ -971,10 +1110,19 @@ export interface QueuedItem {
   mode: "queue" | "steer";
   parts: NativePart[];
   createdAt?: number;
-  [key: string]: any;
 }
 export interface BoardState {
-  [key: string]: any;
+  role: string;
+  name: string;
+  prefix: string;
+  keyId: string;
+  version: string;
+  note: string;
+  keys: unknown[];
+  status: unknown;
+  sessions: unknown[];
+  audit: unknown[];
+  revealed: unknown;
 }
 export interface PreviewIdentity {
   truncated?: boolean;
@@ -989,15 +1137,74 @@ export interface PreviewIdentity {
   canonicalMessageId?: string;
   toolIndex?: number;
 }
+export interface BlockAttachment {
+  partId?: string;
+  name?: string;
+  mime?: string;
+  marker?: string;
+  url?: string;
+  fallbackUrl?: string;
+  sourceOmitted?: boolean;
+}
+export interface BlockTool {
+  id?: string;
+  name?: string;
+  presentation?: ToolPresentation;
+  builtin?: "delegate";
+  status?: string;
+  title?: string | null;
+  // Intentionally flexible: carries tool-specific JSON arguments across arbitrary plugins and builtins.
+  input?: any;
+  callId?: string;
+  childSessionId?: string | null;
+  childTarget?: string | null;
+  childBinding?: "execution" | "legacy";
+  startedMs?: number | null;
+  endedMs?: number | null;
+  pending?: boolean;
+}
+export interface BlockPayload {
+  source?: NativeInputSource;
+  toolPresentation?: ToolPresentation;
+  failure?: NativeWireError;
+  text: string;
+  bytes?: number[] | string;
+  mime?: string;
+  formatHint?: string;
+  attachments?: BlockAttachment[];
+  mediaAttachments?: readonly (NativeAttachmentPart & { partIndex: number })[];
+  // Tool and provider payloads are schema-variable JSON values inspected at render time.
+  structured?: any;
+  content?: any[];
+  outputPaths?: string[];
+  providerMetadata?: any;
+  observedToolOutcome?: string;
+  stopReason?: string | { reason?: string; detail?: unknown } | null;
+  question?: PendingQuestion | QuestionIdentity;
+  tool_call_id?: string;
+  auditScope?: { parentId: string; childId: string };
+  auditIdentity?: string;
+  auditTimingKey?: string;
+  auditEpoch?: number;
+  auditResponseOmitted?: boolean;
+  auditSequence?: number;
+  auditTurn?: number | null;
+  auditAssistant?: string;
+  auditStatus?: string;
+  auditTimelineAt?: number;
+  auditToolOutcome?: string;
+  auditSelector?: Record<string, unknown>;
+  auditSchemaSelector?: Record<string, unknown>;
+}
 export interface Block {
   submissionStatus?: "submitting" | "admitted" | "unknown";
   position?: HistoryPosition | null;
   preview?: PreviewIdentity;
   id: string;
-  sessionId: string;
+  sessionId?: string;
   messageId: string;
   canonicalSourceId?: string;
-  partId: string;
+  partId?: string;
   clientInvocationId?: string | null;
   callId?: string;
   /** Canonical call slot, independent of any presentation or provider ID. */
@@ -1007,31 +1214,33 @@ export interface Block {
   displayExecutionStatus?: DisplayExecutionStatus;
   /** Exact assistant occurrence certified by a canonical tool result. */
   resultExecutionCall?: { sourceId: string; index: number };
+  displayIncomplete?: boolean;
+  displayWindowHidden?: boolean;
+  displayGraphId?: string;
+  displaySegmentIds?: string[];
+  displaySourceIds?: string[];
+  displayAttemptId?: string;
+  canonicalContent?: Record<string, NativeExecutionContentPage>;
+  failureAfterMessageId?: string;
+  operationId?: string;
+  temporary?: boolean;
   role: string;
   kind: string;
-  isCompact: boolean;
-  tool: any;
-  payload: {
-    source?: NativeInputSource;
-    failure?: NativeWireError;
-    text: string;
-    mime: string;
-    formatHint: string;
-    attachments: any[];
-    structured: any;
-    content: any[];
-    outputPaths: string[];
-    providerMetadata: any;
-    [key: string]: any;
-  };
+  isCompact?: boolean;
+  executionId?: number;
+  execution?: NativeExecution;
+  validated?: boolean;
+  compaction?: NativeMessage["compaction"];
+  tool?: BlockTool | null;
+  payload: BlockPayload;
   stream: string;
-  fold: string;
-  startedMs?: number;
-  endedMs?: number;
+  fold?: string;
+  startedMs?: number | null;
+  endedMs?: number | null;
   responseAdmission?: "admitted" | "preview";
   /** Display-only; never derived from the generic block or operation clocks. */
   responseCompletedAtMs?: number;
-  [key: string]: any;
+  auditSelector?: Record<string, unknown>;
 }
 /** Durable scope is required; position may be absent while its history witness is in flight. */
 export interface QuestionIdentity {
@@ -1057,6 +1266,8 @@ export interface PendingQuestion extends QuestionIdentity {
   disabled: boolean;
 }
 export interface Transcript {
+  settledReasoning?: Map<string, NativeDisplayBlockSlice>;
+  settledReasoningSession?: string;
   /** Presentation revocation only; independent from transport/permission epochs. */
   historyResetRevision?: number;
   turnLifecycle?: {
@@ -1072,6 +1283,9 @@ export interface Transcript {
   displayExecutionCertificates?: ReadonlyMap<string, DisplayExecutionCertificate>;
   displayReplay?: DisplayReplayState;
   displayCoverage?: "available" | "missing" | "unavailable";
+  displayApiBase?: string;
+  displayWindowBounded?: boolean;
+  displayWindowSources?: string[];
   historyView?: NativeHistoryView;
   historyGap?: boolean;
   historyTruncated?: boolean;
@@ -1080,32 +1294,362 @@ export interface Transcript {
   blocks: Block[];
   sessionStatus: string | null;
   connected: boolean;
-  pendingPermission: any;
+  pendingPermission: { requests: PermissionRequestView[] } | null;
   pendingQuestions: PendingQuestion[];
   agent: string | null;
-  model: any;
+  model: { id: string; providerId?: string; variant?: string | null } | null;
   compactionActive: boolean;
-  todos: any[];
+  todos: unknown[];
+  executionRows?: NativeExecution[];
+  inboxId?: string;
   inboxPaused?: boolean;
   inboxActive?: boolean;
   queue: QueuedItem[];
   steer: QueuedItem[];
-  usage: any;
+  usage: unknown;
   turnStartTime: number | null;
   turnFolds: Record<string, string>;
   roundFolds: Record<string, string>;
   roundAccordion: Record<string, number>;
   revertedForward: string[];
   revertBoundaryMessageId: string | null;
-  revertDiffFiles: any[];
+  revertDiffFiles: unknown[];
   revertedCount: number;
-  messageShells: Record<string, any>;
-  [key: string]: any;
+  messageShells: Record<string, unknown>;
+  stickToBottom?: boolean;
+  scroll?: string;
+  anchoredUserId?: string | null;
 }
-export interface AppAction {
-  type: string;
-  [key: string]: any;
+
+export type PopupState =
+  | { type: "none"; pending?: boolean }
+  | {
+      type: "settings";
+      tab: "backend" | "client-tools" | "appearance" | "session-config" | string;
+      pending?: boolean;
+    }
+  | {
+      type: "projectSettings";
+      projectId: string;
+      tab: string;
+      pending?: boolean;
+    }
+  | {
+      type: "sessionPermissions";
+      sessionId: string;
+      requestId: string;
+      pending?: boolean;
+    }
+  | { type: "createProject"; pending?: boolean }
+  | {
+      type: "remoteConnect";
+      projectId: string;
+      error?: string;
+      endpoint?: string;
+      transport?: string;
+      pending?: boolean;
+    }
+  | { type: "search"; query: string; selectedId?: string; pending?: boolean }
+  | { type: "modelSelect"; query: string; pending?: boolean }
+  | {
+      type: "subagentDetail";
+      parentId: string;
+      childId: string;
+      detail?: NativeChildDetail;
+      loading: boolean;
+      error: string | null;
+      entryUnknown?: boolean;
+      pending?: boolean;
+      childPermission?: ChildPermissionProjection | null;
+      childPermissionLoading?: boolean;
+      childPermissionError?: string | null;
+      childPermissionSaving?: boolean;
+      childPermissionSaved?: boolean;
+    }
+  | {
+      type: "renameProject" | "deleteProject";
+      projectId: string;
+      title: string;
+      pending?: boolean;
+    }
+  | {
+      type: "rename" | "delete" | "archive" | "compact";
+      sessionId: string | null;
+      title: string;
+      revision?: number;
+      instruction?: string;
+      pending?: boolean;
+    };
+
+export interface ToastState {
+  text: string;
+  kind?: string;
+  sticky?: boolean;
+  generation: number;
 }
+
+export interface KnownProject {
+  id: string;
+  name: string;
+  root?: string;
+  path?: string;
+  workspace?: string;
+  host_id?: string;
+  workspace_id?: string;
+  host_connected?: boolean;
+  status?: "online" | "offline" | string;
+}
+
+export type AppAction =
+  | {
+      type: "SettingsRequest";
+      method: string;
+      params?: Record<string, unknown>;
+      sessionId?: string;
+    }
+  | {
+      type: "ReplyRoundLimit";
+      requestId: string;
+      decision: "continue" | "stop";
+    }
+  | {
+      type: "ReplyPermissionProposal";
+      proposalId: string;
+      accept: boolean;
+    }
+  | {
+      type: "ReplyPermission";
+      requestId: string;
+      decision: "allow" | "deny" | string;
+      userReason?: string;
+    }
+  | { type: "RefreshPermissions" }
+  | { type: "FocusPermissionPanel"; requestKey?: string }
+  | { type: "LoadChildPermission"; childId: string }
+  | {
+      type: "SaveChildPermission";
+      childId: string;
+      expectedRevision: number;
+      overrides: Permission[];
+      revokeGrantIds: string[];
+    }
+  | { type: "OpenSubAgentDetail"; value?: string }
+  | { type: "RefreshSubAgentDetail" }
+  | { type: "LoadEarlierChildMessages" }
+  | { type: "LoadMoreChildren" }
+  | { type: "TakeOverBrowserHost" }
+  | {
+      type: "ReplyQuestion";
+      requestId: string;
+      answers: { id: string; option_ids: string[]; custom: string }[];
+    }
+  | {
+      type: "RejectQuestion";
+      requestId: string;
+      answers?: { id: string; option_ids: string[]; custom: string }[];
+    }
+  | {
+      type: "GetRequestAudit";
+      selector: Record<string, unknown>;
+      sessionId?: string | null;
+    }
+  | {
+      type: "ReadExecutionContent";
+      executionId: number;
+      field: "arguments" | "result";
+      cursor?: number;
+      maxBytes?: number;
+      sessionId?: string | null;
+    }
+  | {
+      type: "ReadExecutionOutput";
+      executionId: number;
+      cursor?: number;
+      maxBytes?: number;
+      sessionId?: string | null;
+    }
+  | {
+      type: "CancelExecution";
+      executionId: number;
+      sessionId?: string | null;
+    }
+  | { type: "GetPublicState" }
+  | { type: "CreateProject"; name: string; root?: string }
+  | {
+      type: "CreateConnectedProject";
+      name: string;
+      root?: string;
+      endpoint?: string;
+      pairingToken?: string;
+      transport?: "relay" | "grpc";
+    }
+  | { type: "RefreshHostState"; projectId?: string; reconcile?: boolean }
+  | { type: "ReconnectBrowserHost"; projectId?: string }
+  | { type: "RetryHostCatalog"; projectId?: string }
+  | {
+      type: "ConnectHost";
+      projectId: string;
+      endpoint?: string;
+      pairingToken?: string;
+      transport?: "relay" | "grpc";
+    }
+  | { type: "DisconnectHost"; projectId?: string }
+  | { type: "Login" }
+  | { type: "Logout" }
+  | { type: "Reconnect" }
+  | { type: "ProbeHealth" }
+  | { type: "NewBrowserChat" }
+  | { type: "NewChat" }
+  | { type: "LoadEarlier"; untilUserTurn?: boolean }
+  | { type: "GetSessionSnapshot"; value: string }
+  | { type: "RecoverSessionTransport" }
+  | { type: "Attach"; value: string }
+  | { type: "OpenPlugins" }
+  | { type: "OpenPluginsPage" }
+  | { type: "OpenPlugin"; id: string }
+  | { type: "ClosePluginPage" }
+  | {
+      type: "OpenDashboard";
+      value?: string | Partial<import("./dashboard-route").DashboardLocation>;
+    }
+  | { type: "CloseDashboard" }
+  | {
+      type: "SetAccountPreferences";
+      value: import("./account-preferences").AccountPreferences | null;
+    }
+  | { type: "Navigate"; value: string }
+  | { type: "RouteChanged" }
+  | { type: "SetComposer"; value: string }
+  | { type: "PasteComposerImages"; files?: File[] }
+  | { type: "RemoveComposerImage"; value: string }
+  | { type: "RetryAgentInit" }
+  | { type: "RetryAutoCompaction" }
+  | { type: "CheckSessionRecovery" }
+  | { type: "ReopenFaultedSession" }
+  | { type: "Compact"; instruction?: string }
+  | { type: "SetFilter"; value: string }
+  | {
+      type:
+        | "ResumeInboxInput"
+        | "TakeInboxInput"
+        | "UpdateInboxInput"
+        | "RemoveInboxInput";
+      itemId: string;
+      inboxId?: string;
+      expectedRevision?: number;
+      input?: NativeInbox["items"][number]["input"];
+      mode?: "queue" | "steer";
+    }
+  | { type: "RestoreInboxInput" }
+  | { type: "DiscardInboxInput" }
+  | { type: "BypassPluginsOnce" }
+  | { type: "QueueInput" }
+  | { type: "SteerInput" }
+  | { type: "Submit"; mode?: string }
+  | { type: "Interrupt" }
+  | { type: "RefreshSessions" }
+  | { type: "OpenMenu"; value: string }
+  | { type: "CloseMenu" }
+  | { type: "OpenProjectMenu"; value: string }
+  | { type: "CloseProjectMenu" }
+  | { type: "DeleteProjectGroup"; value: string }
+  | { type: "RenameProjectGroup"; value: string }
+  | {
+      type: "OpenRename" | "OpenDelete" | "OpenArchive" | "OpenCompact";
+      value?: string | null;
+    }
+  | { type: "SetPopupTitle"; value: string }
+  | { type: "SetCompactInstruction"; value: string }
+  | { type: "DismissPopup"; value?: undefined }
+  | { type: "CloseRemoteConnectDialog" }
+  | { type: "CloseSubAgentDetail" }
+  | { type: "ConfirmPopup" }
+  | { type: "SelectKnownProject"; value: string }
+  | { type: "CreateSessionInProject"; value: string }
+  | { type: "RefreshModelMetadata" }
+  | { type: "LoadModelMetadata" }
+  | { type: "SelectDraftModel"; value: ModelChoice }
+  | { type: "SelectModelVariant"; value: string | null }
+  | {
+      type: "SetAgentMode";
+      mode: string;
+      agent?: string;
+      catalogRow?: AgentInfo;
+    }
+  | { type: "SetMode"; value: string }
+  | { type: "SetAgent"; value: string; catalogRow?: AgentInfo }
+  | { type: "OpenSessionPermissionsDialog" }
+  | { type: "LoadSessionPermissions"; sessionId: string; requestId: string }
+  | {
+      type: "SaveSessionPermissions";
+      sessionId: string;
+      requestId: string;
+      expectedRevision: number;
+      config: SessionPermissionConfig;
+    }
+  | {
+      type: "SetPermissions";
+      expectedRevision: number;
+      overrides: Permission[];
+      review: boolean;
+    }
+  | { type: "ForkSession"; value: string }
+  | { type: "RevertTurn"; value?: string }
+  | { type: "RetryTurn"; value?: string }
+  | { type: "HistoryUndo" }
+  | { type: "HistoryRedo" }
+  | { type: "Checkpoint" }
+  | { type: "ToggleTheme" }
+  | { type: "SetTheme"; value: ThemePreference | string }
+  | { type: "ToggleRail" }
+  | { type: "FitPluginRail" }
+  | { type: "ToggleRightRail" }
+  | { type: "SetRightOverlay"; value: boolean }
+  | { type: "SetRightRailWidth"; value: number }
+  | { type: "SetConversationWidth"; value: number }
+  | { type: "ShowToast"; text?: string; value?: string; kind?: string }
+  | { type: "DismissToast" }
+  | { type: "OpenCreateProjectDialog" }
+  | {
+      type: "OpenRemoteConnectDialog";
+      projectId?: string;
+      value?: string;
+      error?: string;
+      endpoint?: string;
+      transport?: string;
+    }
+  | {
+      type: "SelectDraftWorkspace";
+      value?: { kind?: ConversationHostFlavor };
+    }
+  | { type: "OpenSettings" }
+  | { type: "SetSettingsTab"; value: string }
+  | {
+      type: "OpenProjectSettings";
+      value?: string;
+      projectId?: string;
+      tab?: string;
+    }
+  | { type: "SetProjectSettingsTab"; value: string }
+  | { type: "SetLocale"; value: LocalePreference | string }
+  | { type: "OpenSearch" }
+  | { type: "SetSearchQuery"; value: string }
+  | { type: "SelectSearchSession"; value: string }
+  | { type: "OpenModelSelect" }
+  | { type: "SetModelSearchQuery"; value: string }
+  | { type: "ToggleWorkspaceDropdown" }
+  | { type: "CloseDropdowns" }
+  | { type: "CopyText"; value: string }
+  | { type: "SelectPluginTab"; value: string }
+  | { type: "SelectViewTab"; value: SessionViewMode }
+  | { type: "ToggleRunningToolsMenu" }
+  | { type: "ToggleSubagentsMenu" }
+  | { type: "ToggleBlockFold"; value: string }
+  | { type: "ToggleTurnFold"; value: string }
+  | { type: "ToggleRoundFold"; value: string }
+  | { type: "SetRoundAccordion"; turnId: string; value: number }
+  | { type: "RestoreSandbox" }
+  | { type: "CanonicalImageLoaded"; fallbackUrl: string };
 import type {
   HostReadiness as NativeHostReadiness,
   HostReadinessCause as NativeHostCause,
@@ -1131,7 +1675,12 @@ export interface NativeHostState {
   reconciliation_error?: NativeHostCause | null;
 }
 
-export type SessionViewMode = "chat" | "trajectory" | "state" | "prompt";
+export type SessionViewMode =
+  | "chat"
+  | "trajectory"
+  | "state"
+  | "prompt"
+  | "plugin-management";
 
 export interface AppState {
   statistics: NativeStatistics | null;
@@ -1178,6 +1727,10 @@ export interface AppState {
   authRequired?: boolean;
   connection: string;
   page: string;
+  dashboardTab?: import("./dashboard-route").DashboardTab;
+  dashboardSubTab?: import("./dashboard-route").DashboardSubTab;
+  consoleSettingsSection?: import("./dashboard-route").ConsoleSettingsSection;
+  accountPreferences?: import("./account-preferences").AccountPreferences | null;
   pluginId?: string | null;
   pluginReturnPath?: string | null;
   pluginWorkspace?: { type: "view"; pluginId: string } | null;
@@ -1190,6 +1743,7 @@ export interface AppState {
   composer: string;
   composerFocusRequest?: { sessionId: string; sequence: number };
   composerImages: ComposerImage[];
+  imageRetryEpoch?: number;
   retryOperationId?: string | null;
   inboxRetrieved?: Record<
     string,
@@ -1216,8 +1770,8 @@ export interface AppState {
         outcomeUnknown?: boolean;
       })
     | null;
-  toast: any;
-  popup: any;
+  toast: ToastState | null;
+  popup: PopupState;
   menuSession: string | null;
   theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
@@ -1250,16 +1804,21 @@ export interface AppState {
   } | null;
   modelSelectionPending: boolean;
   availableModels: ModelChoice[];
+  models?: unknown[];
+  modelMetadataStatus?: NativeModelCatalog["metadata_status"] | null;
+  modelMetadataPending?: boolean;
+  modelMetadataError?: string | null;
   board: BoardState;
   showWorkspaceDropdown: boolean;
   menuProject: string | null;
+  pendingSessionCreation: { visibleSessionIds: ReadonlySet<string> } | null;
   isCreatingSession: boolean;
   viewMode: SessionViewMode;
   sessionPluginTab?: SessionPluginTab | null;
   showRunningToolsMenu: boolean;
   showSubagentsMenu: boolean;
   toastSeq: number;
-  knownProjects: any[];
+  knownProjects: KnownProject[];
   conversationIds: string[];
   capabilities: Capabilities | null;
   agents: AgentInfo[];
@@ -1268,13 +1827,28 @@ export interface AppState {
   /** Exact component of a manually selected draft Agent. */
   draftAgentComponent?: string;
   draftMode: string;
+  draftText?: string;
+  attachments?: unknown[];
   policy: PolicySnapshot | null;
   history: unknown;
+  historyTruncated?: boolean;
   historyAvailable?: { undo: boolean; redo: boolean } | null;
+  travelFailure?: TravelFailureRecord | null;
   forkPending?: string | null;
   forkUnknown?: Record<string, string>;
   forkTargets?: Record<string, string>;
-  [key: string]: any;
+  publicState?: { mode?: unknown; mode_prompt?: unknown } | null;
+  publicStateOmitted?: boolean;
+  clientTools?: import("./client-tool-controller").ClientBinding | null;
+  selectedClientInvocationIds?: string[];
+  executionHistory?: NativeExecution[];
+  executionHistoryTruncated?: boolean;
+  executionHistorySessionId?: string | null;
+  auditRevision?: number;
+  permissionDecisions?: PermissionSettled[];
+  permissionRequests?: PermissionRequestView[];
+  permissionProposals?: PermissionProposalView[];
+  focusedPermissionKey?: string | null;
 }
 
 export interface SessionPluginTab {

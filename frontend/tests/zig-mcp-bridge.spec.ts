@@ -1,12 +1,16 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { nativeBackend } from "./native-fixture";
+import { routeWispPeer } from "./wisp-peer-fixture";
+import type { WispVersion } from "../src/client/wisp-config";
 
 // Read at setup, not module discovery: --list does not require build artifacts.
 // These cases accept the Zig guest through the maintained registry, Worker,
-// Component inspector and renderer. Only the remote MCP transport is simulated.
+// Component inspector and renderer.
 const id = "microcrab.mcp-bridge";
 const componentPath = process.env.MICROCRAB_TEST_ZIG_MCP_COMPONENT
   ? resolve(process.env.MICROCRAB_TEST_ZIG_MCP_COMPONENT)
@@ -172,6 +176,7 @@ const {default:React} = await import('/node_modules/.vite/deps/react.js');
 const {default:ReactDOM} = await import('/node_modules/.vite/deps/react-dom_client.js');
 const {PluginRenderer} = await import('/src/plugins/renderer.tsx');
 const {PluginRegistry} = await import('/src/plugins/registry.ts');
+const {clearWispConfig, readWispConfig, saveWispConfig} = await import('/src/client/wisp-config.ts');
 await import('/src/styles/tokens.css');
 document.documentElement.dataset.theme = 'light';
 const id = 'microcrab.mcp-bridge';
@@ -232,6 +237,11 @@ function run(request, token){
 }
 const concurrentSettings = {surface_id:'zig-concurrent-settings',target:'setting-page'};
 window.zigMcp={registry,observed,view,mount,run,
+  transport:(proxy)=>{
+    if(proxy) saveWispConfig(proxy.endpoint,proxy.version);
+    else clearWispConfig();
+    return readWispConfig();
+  },
   action:(name,payload)=>registry.action(id,name,payload,surface),
   settingsAction:async(name,payload)=>{
     await registry.render(id,'setting-page',false,concurrentSettings);
@@ -352,6 +362,352 @@ async function describe(page: Page) {
   expect(result.call_pin).toMatch(/^[a-f0-9]{16}$/);
   return result;
 }
+
+const wirePath = "/service/mcp?fixture=zig";
+const wireAccept = "application/json, text/event-stream";
+const wireAuthorization = "Bearer zig-browser-test-fixture";
+const wireSession = "zig-wire-test-session";
+const wireProtocol = "2025-06-18";
+
+async function startMcpWireFixture(
+  page: Page,
+  response: "json" | "sse" | "hold" | "drop",
+) {
+  const requests: {
+    method: string | undefined;
+    url: string | undefined;
+    origin: string | undefined;
+    accept: string | undefined;
+    contentType: string | undefined;
+    authorized: boolean;
+    session: "absent" | "matches" | "different";
+    protocol: string | string[] | undefined;
+    rpc: Rpc | null;
+    closedEarly: boolean;
+  }[] = [];
+  const server = http.createServer((req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
+    if (req.method === "OPTIONS") {
+      res
+        .writeHead(204, {
+          "Access-Control-Allow-Methods": "POST",
+          "Access-Control-Allow-Headers":
+            "authorization, cache-control, content-type, mcp-session-id, mcp-protocol-version, pragma",
+        })
+        .end();
+      return;
+    }
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      let rpc: Rpc | null;
+      try {
+        rpc = JSON.parse(body) as Rpc;
+      } catch {
+        rpc = null;
+      }
+      const sessionHeader = req.headers["mcp-session-id"];
+      const record = {
+        method: req.method,
+        url: req.url,
+        origin: req.headers.origin,
+        accept: req.headers.accept,
+        contentType: req.headers["content-type"],
+        authorized: req.headers.authorization === wireAuthorization,
+        session:
+          sessionHeader === undefined
+            ? ("absent" as const)
+            : sessionHeader === wireSession
+              ? ("matches" as const)
+              : ("different" as const),
+        protocol: req.headers["mcp-protocol-version"],
+        rpc,
+        closedEarly: false,
+      };
+      requests.push(record);
+      res.on("close", () => {
+        record.closedEarly = !res.writableEnded;
+      });
+      if (response === "drop") {
+        req.socket.destroy();
+        return;
+      }
+      if (req.method !== "POST" || req.url !== wirePath || !rpc) {
+        res.writeHead(400).end();
+        return;
+      }
+      if (
+        record.accept !== wireAccept ||
+        record.contentType !== "application/json" ||
+        !record.authorized
+      ) {
+        res.writeHead(406).end();
+        return;
+      }
+      if (
+        rpc.method !== "initialize" &&
+        (record.session !== "matches" || record.protocol !== wireProtocol)
+      ) {
+        res.writeHead(400).end();
+        return;
+      }
+      switch (rpc.method) {
+        case "initialize":
+          if (response === "hold") return;
+          res
+            .writeHead(200, {
+              "Content-Type": "application/json",
+              "Mcp-Session-Id": wireSession,
+            })
+            .end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: rpc.id,
+                result: {
+                  protocolVersion: wireProtocol,
+                  capabilities: {},
+                  serverInfo: { name: "Zig wire fixture", version: "1" },
+                },
+              }),
+            );
+          return;
+        case "notifications/initialized":
+          res.writeHead(204).end();
+          return;
+        case "tools/list": {
+          const envelope = JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: [{ name: "echo", inputSchema: { type: "object" } }],
+            },
+          });
+          if (response === "sse") {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(
+              `: ready\r\n\r\nevent: message\r\ndata: ${envelope}\r\n\r\n`,
+            );
+          } else {
+            res
+              .writeHead(200, { "Content-Type": "application/json" })
+              .end(envelope);
+          }
+          return;
+        }
+        default:
+          res.writeHead(400).end();
+      }
+    });
+  });
+  await new Promise<void>((listening) =>
+    server.listen(0, "127.0.0.1", listening),
+  );
+  const { port } = server.address() as AddressInfo;
+  const peer = await routeWispPeer(page, port);
+  return {
+    ...peer,
+    port,
+    endpoint: `http://127.0.0.1:${port}${wirePath}`,
+    requests,
+    close: async () => {
+      const closed = new Promise<void>((done) => server.close(() => done()));
+      server.closeAllConnections();
+      await closed;
+    },
+  };
+}
+
+async function configureWireFixture(
+  page: Page,
+  fixture: Awaited<ReturnType<typeof startMcpWireFixture>>,
+  version: WispVersion | null,
+) {
+  const frame = await setup(page);
+  // Chromium requires local-network permission for the intercepted HTML origin.
+  await page
+    .context()
+    .grantPermissions(["local-network-access"], {
+      origin: new URL(page.url()).origin,
+    });
+  const proxy = version
+    ? { endpoint: `${fixture.wispBaseUrl}v${version}-open`, version }
+    : null;
+  expect(
+    await page.evaluate(
+      (config) => (window as any).zigMcp.transport(config),
+      proxy,
+    ),
+  ).toEqual(proxy);
+  await frame.getByTestId("add-server").click();
+  await frame.getByTestId("server-id").fill("one");
+  await frame.getByTestId("server-endpoint").fill(fixture.endpoint);
+  await frame.getByTestId("server-authorization").fill(wireAuthorization);
+  await frame.getByTestId("save-config").click();
+  await expect(frame.getByTestId("server-row")).toHaveCount(1);
+  return frame;
+}
+
+for (const version of [null, "1", "2"] as const) {
+  for (const response of ["json", "sse"] as const) {
+    test(`real Zig MCP wire discovery via ${version ? `Wisp v${version}` : "Browser"} with ${response.toUpperCase()}`, async ({
+      page,
+    }) => {
+      const fixture = await startMcpWireFixture(page, response);
+      try {
+        const frame = await configureWireFixture(page, fixture, version);
+        await frame.getByTestId("test-connection").click();
+        await expect.poll(() => fixture.requests.length).toBeGreaterThan(0);
+        const initial = fixture.requests[0]!;
+        expect(initial).toMatchObject({
+          method: "POST",
+          url: wirePath,
+          origin: version ? undefined : new URL(page.url()).origin,
+          accept: wireAccept,
+          contentType: "application/json",
+          authorized: true,
+          session: "absent",
+          protocol: undefined,
+        });
+        expect(initial.rpc).toEqual({
+          jsonrpc: "2.0",
+          id: expect.any(String),
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "microcrab-mcp-bridge", version: "0.4.1" },
+          },
+        });
+        await expect(frame.getByTestId("server-row")).toContainText(
+          "Connected · 1 tools",
+        );
+        expect(fixture.requests).toHaveLength(3);
+        for (const request of fixture.requests.slice(1)) {
+          expect(request).toMatchObject({
+            method: "POST",
+            url: wirePath,
+            origin: version ? undefined : new URL(page.url()).origin,
+            accept: wireAccept,
+            contentType: "application/json",
+            authorized: true,
+            session: "matches",
+            protocol: wireProtocol,
+          });
+        }
+        expect(fixture.requests[1]!.rpc).toEqual({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        });
+        expect(fixture.requests[2]!.rpc).toEqual({
+          jsonrpc: "2.0",
+          id: expect.any(String),
+          method: "tools/list",
+          params: {},
+        });
+        expect(fixture.requests[2]!.rpc?.id).not.toBe(
+          fixture.requests[0]!.rpc?.id,
+        );
+        if (response === "sse")
+          await expect.poll(() => fixture.requests[2]!.closedEarly).toBe(true);
+        expect(
+          fixture.connections.map(({ mode, connects }) => ({ mode, connects })),
+        ).toEqual(
+          version
+            ? Array.from({ length: 3 }, () => ({
+                mode: `v${version}-open`,
+                connects: [
+                  { host: "127.0.0.1", port: fixture.port, streamType: 1 },
+                ],
+              }))
+            : [],
+        );
+      } finally {
+        await fixture.close();
+      }
+    });
+  }
+}
+
+for (const version of [null, "2"] as const) {
+  test(`real Zig MCP wire cancellation via ${version ? `Wisp v${version}` : "Browser"}`, async ({
+    page,
+  }) => {
+    const fixture = await startMcpWireFixture(page, "hold");
+    try {
+      await configureWireFixture(page, fixture, version);
+      await page.evaluate(() => {
+        const h = (window as any).zigMcp;
+        h.pending = h
+          .run({ action: "describe", server: "one" }, "wire-discovery")
+          .then(
+            () => ({ ok: true }),
+            (error: unknown) => ({ ok: false, error: String(error) }),
+          );
+      });
+      await expect
+        .poll(() => fixture.requests[0])
+        .toMatchObject({
+          rpc: { method: "initialize" },
+          authorized: true,
+          closedEarly: false,
+        });
+      await page.evaluate(() => (window as any).zigMcp.abort("wire-discovery"));
+      expect(
+        await page.evaluate(() => (window as any).zigMcp.pending),
+      ).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/cancelled/i),
+      });
+      await expect.poll(() => fixture.requests[0]!.closedEarly).toBe(true);
+      expect(fixture.requests).toHaveLength(1);
+      expect(fixture.connections.map(({ mode }) => mode)).toEqual(
+        version ? ["v2-open"] : [],
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+}
+
+test("real Zig MCP wire failure via Wisp v2 does not replay the POST", async ({
+  page,
+}) => {
+  const fixture = await startMcpWireFixture(page, "drop");
+  try {
+    const frame = await configureWireFixture(page, fixture, "2");
+    const browserAttempts: string[] = [];
+    page.on("request", (request) => {
+      if (request.url() === fixture.endpoint) browserAttempts.push(request.method());
+    });
+    await frame.getByTestId("test-connection").click();
+    await expect(frame.getByTestId("server-row")).toContainText("Unavailable");
+    expect(browserAttempts).toEqual([]);
+    expect(fixture.requests).toMatchObject([
+      {
+        method: "POST",
+        url: wirePath,
+        origin: undefined,
+        authorized: true,
+        rpc: { method: "initialize" },
+        closedEarly: true,
+      },
+    ]);
+    expect(
+      fixture.connections.map(({ mode, connects }) => ({ mode, connects })),
+    ).toEqual([
+      {
+        mode: "v2-open",
+        connects: [{ host: "127.0.0.1", port: fixture.port, streamType: 1 }],
+      },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
 
 test("real Zig settings isolate transient credentials and preserve a live themed iframe; sidebar has observation authority only", async ({
   page,

@@ -321,7 +321,6 @@ test("explicit reveal/copy only, owner fence rejects delayed key and dirty leave
     shared.getByRole("button", { name: "Reveal key", exact: true }),
   ).toBeDisabled();
   const left = await page.evaluate(async () => {
-    // @ts-expect-error browser source import
     const { requestDocumentLeave } =
       await import("/src/client/document-leave.ts");
     (window as any).__left = false;

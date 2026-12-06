@@ -1,5 +1,5 @@
 import { referenceLabels } from "../features/referenceLabels";
-import { childInputAllowed, settledReturnChild } from "../client/child-turns";
+import { childInputAllowed } from "../client/child-turns";
 import { useClientPlugins } from "../state";
 import {
   hasActiveSessionSidebarPlugin,
@@ -46,6 +46,9 @@ export function Header() {
     (state) => ({
       state,
       busy: isBusy(state.transcript),
+      pendingPermCount:
+        (state.transcript.pendingPermission?.requests?.length ?? 0) +
+        (state.permissionProposals?.length ?? 0),
       children: JSON.stringify(
         state.transcript.blocks
           .filter(isSubagent)
@@ -168,7 +171,7 @@ export function Header() {
       : state.page === "plugin"
         ? (activePluginName ?? t("plugins.title"))
         : current?.title || (current && sessionLabel(current.id)) || "New chat";
-  const hiddenChildren = new Set((state.childList?.parent_session_id === state.sessionId ? state.childList.children : []).filter(settledReturnChild).map((child) => child.id));
+  const hiddenChildren = new Set<string>();
   const children = (
     state.childList?.parent_session_id === state.sessionId
       ? state.childList.children
@@ -206,7 +209,20 @@ export function Header() {
         : isBusy(state.transcript)
           ? "busy"
           : "idle";
-  const emit = (type: string, value?: unknown) => dispatch({ type, value });
+  const pendingPermissionCount =
+    (state.transcript.pendingPermission?.requests?.length ?? 0) +
+    (state.permissionProposals?.length ?? 0);
+  const inChatView =
+    state.page === "conversation" &&
+    !state.sessionPluginTab &&
+    state.viewMode === "chat" &&
+    !inspection;
+  const emit = (type: import("../client/types").AppAction["type"], value?: unknown) =>
+    dispatch(
+      (value === undefined
+        ? { type }
+        : { type, value }) as import("../client/types").AppAction,
+    );
   const narrowNav = useNarrowViewport();
   const railDrawerOpen = useRailDrawerOpen();
   return (
@@ -375,6 +391,17 @@ export function Header() {
           })()}
         </div>
         <div className="header-right-zone">
+          {state.sessionId && pendingPermissionCount > 0 && (!inChatView || inspection) && (
+            <button
+              type="button"
+              className="header-capsule-btn header-pending-permissions-badge"
+              data-testid="pending-permissions-badge"
+              title={t("permission.panel.pendingBadge", { count: pendingPermissionCount })}
+              onClick={() => emit("FocusPermissionPanel")}
+            >
+              <span>{t("permission.panel.pendingBadge", { count: pendingPermissionCount })}</span>
+            </button>
+          )}
           {state.authSession?.authenticated && host.projectId && (
             <button
               className="header-capsule-btn"
@@ -697,7 +724,7 @@ export function Header() {
       </div>
       {state.page === "conversation" && state.sessionId && !inspection && (
         <SessionViewTabs
-          modes={["chat", "trajectory", "state", "prompt"]}
+          modes={["chat", "trajectory", "state", "prompt", "plugin-management"]}
           viewMode={state.viewMode}
           plugins={sessionTabPlugins(
             clientPlugins.registry?.getSnapshot() ?? [],

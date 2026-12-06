@@ -48,7 +48,7 @@ test("normal idle Send carries activation after Host recovery and observes the e
         snapshot.messages.push({
           id: "resumed-input",
           role: "user",
-          text: first.input.parts.find((part) => part.type === "text")!.text,
+          text: first.input.parts.find((part) => part.type === "text")!.text ?? "",
           parts: [],
           tool_calls: [],
         });

@@ -78,7 +78,7 @@ test("busy trajectory keeps historical helper selection and viewport across queu
     extraMethods: ["executions.content"],
   });
   const snapshot = backend.snapshot();
-  snapshot.session.status = "busy";
+  snapshot.session.status = "busy" as any;
   snapshot.messages = messages(120);
   snapshot.history = { checkpoint: "head-1" };
   snapshot.history_view = {
@@ -225,7 +225,7 @@ test("busy audit cache is fenced by selected lineage and delayed obsolete replie
 }) => {
   const backend = await nativeBackend(page);
   const snapshot = backend.snapshot();
-  snapshot.session.status = "busy";
+  snapshot.session.status = "busy" as any;
   snapshot.messages = messages(8);
   snapshot.history = { checkpoint: "head-1" };
   snapshot.history_view = {

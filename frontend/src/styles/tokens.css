@@ -6,12 +6,12 @@
 :root,
 [data-theme="dark"] {
   /* neutral surfaces: crisp slate-neutral depth ladder */
-  --bg: #151618;
-  --bg-subtle: #101113;
-  --surface: #1d1f22;
-  --bg-muted: #26292e;
-  --border: #2b2e35;
-  --border-strong: #3e424c;
+  --bg: #101013;
+  --bg-subtle: #0c0c0f;
+  --surface: #18181c;
+  --bg-muted: #23232a;
+  --border: #2d2d35;
+  --border-strong: #41414c;
   /* Boundary of controls whose outline identifies them (WCAG 1.4.11 ≥3:1). */
   --control-border: #6f7582;
   /* text and ink */
@@ -19,7 +19,7 @@
   --text-2: #a0a4ad;
   --text-3: #8c919b;
   --ink: #ededef;
-  --ink-contrast: #151618;
+  --ink-contrast: #101013;
   /* Restrained source syntax only; never interface/status chrome. */
   --syntax-key: #b4c7da;
   --inspector-key: #b4c7da;
@@ -33,7 +33,7 @@
   /* functional status: never decorative */
   --success: #4ade80;
   --danger: #f87171;
-  --on-danger: #151618;
+  --on-danger: #101013;
   --warn: #fbbf24;
   --info: #93c5fd;
   --focus: #93c5fd;
@@ -62,19 +62,19 @@
   --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.48);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.58);
   --overlay: rgba(0, 0, 0, 0.58);
-  /* ≥3:1 non-text contrast against --bg (#151618) and --surface (#1d1f22). */
+  /* ≥3:1 non-text contrast against --bg (#101013) and --surface (#18181c). */
   --scrollbar-thumb: #767c88;
   --scrollbar-thumb-hover: #969ca8;
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --bg: #fafafa;
-  --bg-subtle: #f2f3f5;
-  --surface: #ffffff;
-  --bg-muted: #eaecf0;
-  --border: #e3e5ea;
-  --border-strong: #cfd3dc;
+  --bg: #f6f4ee;
+  --bg-subtle: #efede5;
+  --surface: #fbfaf6;
+  --bg-muted: #e9e5db;
+  --border: #ddd8cc;
+  --border-strong: #c5beaf;
   /* Boundary of controls whose outline identifies them (WCAG 1.4.11 ≥3:1). */
   --control-border: #7d838e;
   --text: #141518;
@@ -121,7 +121,7 @@
   --shadow-pop: 0 10px 28px rgba(15, 23, 42, 0.1);
   --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.16);
   --overlay: rgba(15, 23, 42, 0.32);
-  /* ≥3:1 non-text contrast against --bg (#fafafa) and --surface (#ffffff). */
+  /* ≥3:1 non-text contrast against --bg (#f6f4ee) and --surface (#ffffff). */
   --scrollbar-thumb: #767b85;
   --scrollbar-thumb-hover: #555962;
   color-scheme: light;
@@ -145,9 +145,12 @@
   --lh-body: 22px;
   --lh-code: 19px;
   /* shape */
-  --r-sm: 4px;
-  --r-md: 8px;
-  --r-lg: 12px;
+  --r-sm: 2px;
+  --r-md: 3px;
+  --r-lg: 4px;
+  --r-frame: 0;
+  --stroke: 1px;
+  --stroke-accent: 2px;
   --r-full: 999px;
   /* spacing */
   --sp-1: 4px;
@@ -170,6 +173,8 @@
   /* motion */
   --dur-fast: 120ms;
   --dur: 160ms;
+  --dur-draw: 360ms;
+  --ease-draw: cubic-bezier(0.22, 1, 0.36, 1);
   /* layout values that components overwrite inline at runtime */
   --right-rail-width: 320px;
   --left-rail-width: 260px;
@@ -196,103 +201,10 @@
   --dash-accent: var(--ink);
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#main {
-  margin: 0;
-  height: 100%;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
-}
-
-body {
-  font-size: var(--fs-md);
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
-
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-
-small {
-  font-size: var(--fs-xs);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-/* Native top-layer modal dialogs block scroll chaining over dialog and backdrop. */
-dialog:modal {
-  overscroll-behavior: contain;
-}
-
-dialog::backdrop {
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  dialog[open],
-  [popover]:popover-open {
-    opacity: 1;
-    transition-property: opacity, display, overlay;
-    transition-duration: var(--dur-fast);
-    transition-timing-function: ease-out;
-    transition-behavior: allow-discrete;
-    @starting-style {
-      opacity: 0;
-    }
-  }
-}
-
 @media (forced-colors: active) {
   :root,
   [data-theme] {
     --control-border: ButtonText;
     --focus: Highlight;
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }

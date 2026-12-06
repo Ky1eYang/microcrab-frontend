@@ -38,7 +38,7 @@ function selected(lineage = "selected"): NativeSnapshot {
     },
   };
 }
-function tool(id: string, sequence = 1): NativeEvent {
+function tool(id: string, sequence = 1): Extract<NativeEvent, { event: "tool" }> {
   return {
     v: 1,
     type: "event",

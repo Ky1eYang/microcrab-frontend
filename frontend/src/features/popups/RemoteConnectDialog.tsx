@@ -82,16 +82,18 @@ export function RemoteConnectDialog() {
   const { state, dispatch } = useApp();
   const store = useAppStore();
   const [mode, setMode] = useState("relay");
+  const remotePopup =
+    state.popup.type === "remoteConnect" ? state.popup : undefined;
   const creating = state.popup.type === "createProject";
-  const projectId = state.popup.projectId ?? "";
+  const projectId = remotePopup?.projectId ?? "";
   const readiness = hostReadiness(state, projectId);
   const terminal = hostTerminalCode(readiness.status);
-  const [endpoint, setEndpoint] = useState(state.popup.endpoint ?? "");
+  const [endpoint, setEndpoint] = useState(remotePopup?.endpoint ?? "");
   const [recover, setRecover] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const [error, setError] = useState(state.popup.error ?? "");
+  const [error, setError] = useState(remotePopup?.error ?? "");
   const [name, setName] = useState("");
   const [directory, setDirectory] = useState(".");
   const project = state.projects.find((p) => p.id === projectId);
@@ -114,13 +116,13 @@ export function RemoteConnectDialog() {
   const connected = connection?.connected === true;
   const canControl = connection?.localControl !== false;
   useEffect(() => {
-    setEndpoint(locator ?? state.popup.endpoint ?? "");
+    setEndpoint(locator ?? remotePopup?.endpoint ?? "");
     setRecover(false);
-    setError(state.popup.error ?? "");
+    setError(remotePopup?.error ?? "");
     setCode("");
     if (
       (locator && hostCarrier(locator) === "grpc") ||
-      (!locator && state.popup.transport === "grpc")
+      (!locator && remotePopup?.transport === "grpc")
     )
       setMode("grpc");
     else setMode((current) => (current === "ssh" ? "ssh" : "relay"));

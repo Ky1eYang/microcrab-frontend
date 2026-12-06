@@ -1,4 +1,6 @@
-import React, { useEffect } from "react";
+import React, { useId } from "react";
+import { t } from "../../../i18n";
+import { NativeDialog } from "../../../ui/Dialog";
 
 export interface ModalContainerProps {
   isOpen: boolean;
@@ -20,48 +22,27 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
   children,
   footer,
   onConfirm,
-  confirmText = "确认",
-  cancelText = "取消",
+  confirmText,
+  cancelText,
   confirmDisabled = false,
   maxWidth = "max-w-lg",
 }) => {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
+  const titleId = useId();
+  const resolvedConfirmText = confirmText ?? t("modal.confirm");
+  const resolvedCancelText = cancelText ?? t("modal.cancel");
 
   return (
-    <div
-      className="sb-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        className={`sb-modal-box sb-card ${maxWidth}`}
-        role="dialog"
-        aria-modal="true"
-      >
+    <NativeDialog open={isOpen} onClose={onClose} labelledBy={titleId}>
+      <div className={`sb-modal-box sb-card ${maxWidth}`}>
         <div className="sb-modal-header">
-          <h3 className="sb-modal-title">{title}</h3>
+          <h3 id={titleId} className="sb-modal-title">
+            {title}
+          </h3>
           <button
             type="button"
             className="sb-modal-close"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={resolvedCancelText}
           >
             ✕
           </button>
@@ -79,7 +60,7 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
                 className="sb-btn sb-btn-ghost"
                 onClick={onClose}
               >
-                {cancelText}
+                {resolvedCancelText}
               </button>
               {onConfirm && (
                 <button
@@ -88,13 +69,13 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
                   onClick={onConfirm}
                   disabled={confirmDisabled}
                 >
-                  {confirmText}
+                  {resolvedConfirmText}
                 </button>
               )}
             </div>
           )}
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 };

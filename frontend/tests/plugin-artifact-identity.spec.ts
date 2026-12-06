@@ -227,7 +227,7 @@ test("same plugin ID, release version and ABI cannot retain authority after byte
   for (const artifact of [actual.before, actual.after]) {
     expect(artifact.artifact).toMatch(/^[a-f0-9]{64}$/);
     expect(artifact.artifact).toBe(
-      createHash("sha256").update(Buffer.from(artifact.bytes)).digest("hex"),
+      createHash("sha256").update(Buffer.from(artifact.bytes as number[])).digest("hex"),
     );
   }
   expect(actual.after.artifact).not.toBe(actual.before.artifact);

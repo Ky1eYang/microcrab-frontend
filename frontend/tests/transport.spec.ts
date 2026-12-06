@@ -50,7 +50,7 @@ test("timed-out WS mutations are unknown and reconnect never resends them", asyn
     const { SessionSocket } = await import("/src/client/socket/session.ts");
     const client = new ApiClient(location.origin);
     const session = new SessionSocket((path) => client.url(path));
-    client.setSessionTransport(() => session);
+    client.setSessionTransport(() => session as any);
     const operation_id = crypto.randomUUID();
     let resubscribed!: () => void;
     const reconnected = new Promise<void>((resolve) => {
@@ -60,7 +60,7 @@ test("timed-out WS mutations are unknown and reconnect never resends them", asyn
       await new Promise<void>((resolve) => client.connect({ open: resolve }));
       await session.open(
         "s1",
-        { display_watermark: 0 },
+        {},
         { event: () => {}, resubscribed },
       );
       let errorResult;
@@ -94,7 +94,7 @@ test("timed-out WS mutations are unknown and reconnect never resends them", asyn
   });
   expect(sessionUrls).toHaveLength(2);
   for (const url of sessionUrls) {
-    expect(new URL(url).searchParams.get("display_watermark")).toBe("0");
+    expect(new URL(url).searchParams.get("protocol")).toBe("2");
   }
   expect(globalReceived).toEqual([]);
   expect(received).toEqual([
@@ -253,7 +253,7 @@ test("fixed HTTP resources preserve revisions, query cursors, operation identity
         return Promise.resolve({ routed: "session" });
       },
     };
-    client.setSessionTransport(() => session);
+    client.setSessionTransport(() => session as any);
     await new Promise<void>((resolve) => client.connect({ open: resolve }));
     await client.request(
       "session.blocks",
@@ -278,7 +278,11 @@ test("fixed HTTP resources preserve revisions, query cursors, operation identity
       { instruction: "retain decisions" },
       "s1",
     );
-    await client.request("history.travel", { direction: "undo" }, "s1");
+    await client.request("history.travel", {
+      direction: "undo",
+      operation_id: "5382836f-a31e-4e32-b844-dcbeffaa3d73",
+      expected_checkpoint_id: "a".repeat(64),
+    }, "s1");
     await client.request("checkpoint.create", {}, "s1");
     await client.request("turn.get", { operation_id: "op/a b" }, "s1");
     await client.request(
@@ -294,7 +298,10 @@ test("fixed HTTP resources preserve revisions, query cursors, operation identity
     return session.commands;
   });
   expect(
-    backend.requests.slice(start).filter(({ path }) => !path.endsWith("/host-state")).map(({ method, path, query, body }) => ({
+    backend.requests.slice(start)
+      .filter(({ method, path }) => !path.endsWith("/host-state") &&
+        !(method === "GET" && path === "/api/v1/users/u1/preferences"))
+      .map(({ method, path, query, body }) => ({
       method,
       path: path.replace("/api/v1/sessions/s1", ""),
       query,
@@ -326,7 +333,11 @@ test("fixed HTTP resources preserve revisions, query cursors, operation identity
       method: "POST",
       path: "/history/travel",
       query: {},
-      body: { direction: "undo" },
+      body: {
+        direction: "undo",
+        operation_id: "5382836f-a31e-4e32-b844-dcbeffaa3d73",
+        expected_checkpoint_id: "a".repeat(64),
+      },
     },
     { method: "POST", path: "/checkpoints", query: {}, body: {} },
     {

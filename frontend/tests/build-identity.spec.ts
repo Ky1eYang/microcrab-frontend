@@ -32,9 +32,9 @@ for (const hasBuild of [true, false]) {
     await dialog.getByRole("button", { name: "About microcrab", exact: true }).click();
     const missing = "Not reported by the server";
     await expect(dialog.getByText(`Backend version: ${hasBuild ? "9.8.7" : missing}`, { exact: true })).toBeVisible();
-    await expect(dialog.getByText(`Backend SHA-256: ${hasBuild ? backendHash : missing}`, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(`Backend SHA-256: ${hasBuild ? `${backendHash.slice(0, 16)}…` : missing}`, { exact: true })).toBeVisible();
     await expect(dialog).not.toContainText(version);
     await expect(dialog.getByText("Frontend build SHA-256")).toBeVisible();
-    await expect(dialog.getByText(frontendHash, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(`${frontendHash.slice(0, 16)}…`, { exact: true })).toBeVisible();
   });
 }

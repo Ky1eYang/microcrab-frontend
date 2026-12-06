@@ -104,19 +104,22 @@ async function storePage(page: Page) {
     const { AppStore } = await import("/src/state/store.ts");
     const { hostPreferenceScope, rememberHost } = await import("/src/client/host-locators.ts");
     const store = new AppStore();
-    const auth = { authenticated: true, principal: { owner: "u1" } };
+    const auth = {
+      authenticated: true,
+      principal: { owner: "u1", subject: "u1", display_name: "u1", expires_at: 0 },
+    };
     store.update({ authSession: auth, connection: "ws", projects,
       knownProjects: projects.map((item) => ({ ...item, path: item.root })),
       sessionId: null, sessions: [], draftWorkspace: { kind: "local", projectId: "project-1" },
-      capabilities: { methods: ["agent.catalog", "project.list", "project.create"], features: {}, limits: {} } });
-    rememberHost(hostPreferenceScope(store.api.base, auth), "h1", "project-1", endpoint);
-    store.api.request = async (method: string) => {
+      capabilities: { protocol: 1, methods: ["agent.catalog", "project.list", "project.create"], features: {}, limits: {} } });
+    rememberHost(hostPreferenceScope(store.api.base, auth)!, "h1", "project-1", endpoint);
+    store.api.request = (async (method: string) => {
       if (method === "project.host_state") return { connected: false, ready: false, reconciling: false, carrier_mode: "detached", connection_generation: null };
       if (method === "agent.catalog") return { items: [{ name: "coding", component: "component", modes: [{ name: "plan" }] }] };
       if (method === "project.list") return { items: projects };
       if (method === "settings.get" || method === "project.settings.get") return { effective: {} };
       throw Error("Unexpected fixture request: " + method);
-    };
+    }) as typeof store.api.request;
     Object.assign(window, { mismatchStore: store });
   }, { projects, endpoint });
 }
@@ -142,7 +145,7 @@ for (const change of ["owner", "locator", "directory"] as const) {
       const store = (window as any).mismatchStore;
       const { hostPreferenceScope, rememberHost } = await import("/src/client/host-locators.ts");
       if (change === "owner") store.update({ authSession: { authenticated: true, principal: { owner: "u2" } }, hostConnection: { state: "detached" } });
-      else if (change === "locator") rememberHost(hostPreferenceScope(store.api.base, store.state.authSession), "h1", "project-1", "http://127.0.0.1:9799");
+      else if (change === "locator") rememberHost(hostPreferenceScope(store.api.base, store.state.authSession)!, "h1", "project-1", "http://127.0.0.1:9799");
       else store.update({ projects: store.state.projects.map((item: any) => item.id === "project-1" ? { ...item, root: "/changed" } : item) });
     }, { change });
     release();
@@ -170,7 +173,7 @@ test("changing a candidate directory or locator permits one fresh automatic chec
     store.update({ projects: store.state.projects.map((item: any) => item.id === "project-1" ? { ...item, root: "/changed" } : item) });
     await store.resumeProject("project-1", "resume_project:select_project");
     const { hostPreferenceScope, rememberHost } = await import("/src/client/host-locators.ts");
-    rememberHost(hostPreferenceScope(store.api.base, store.state.authSession), "h1", "project-1", "http://127.0.0.1:9799");
+    rememberHost(hostPreferenceScope(store.api.base, store.state.authSession)!, "h1", "project-1", "http://127.0.0.1:9799");
     await store.resumeProject("project-1", "resume_project:bootstrap");
     await store.resumeProject("project-1", "resume_project:attach");
   });

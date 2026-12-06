@@ -64,7 +64,7 @@ for (const owner of ["session", "global"] as const) {
           ? /\/api\/v1\/sessions\/s1\/ws(?:\?.*)?$/
           : /\/api\/v1\/ws$/,
         (socket) => {
-          socket.onClose((code) => closes.push(code));
+          socket.onClose((code) => closes.push(code ?? 0));
           socket.send(raw);
         },
       );
@@ -78,7 +78,7 @@ for (const owner of ["session", "global"] as const) {
           );
           (window as any).testSocket = socket;
           void socket
-            .open("s1", { display_watermark: 0 }, { event() {} })
+            .open("s1", {}, { event() {} })
             .catch(() => {});
         } else {
           const { ApiClient } = await import("/src/client/api.ts");
@@ -118,7 +118,7 @@ test("subscription rejection identifies the field without exposing frame values"
       new URL(path, location.origin + "/").toString(),
     );
     try {
-      await socket.open("s1", { display_watermark: 0 }, { event() {} });
+      await socket.open("s1", {}, { event() {} });
       return null;
     } catch (error: any) {
       return {

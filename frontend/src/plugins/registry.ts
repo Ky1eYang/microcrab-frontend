@@ -1,13 +1,16 @@
-import { HTTP_REQUEST_TIMEOUT, validateHttpRequestTimeout } from "./http-deadline";
+import {
+  HTTP_REQUEST_TIMEOUT,
+  validateHttpRequestTimeout,
+} from "./http-deadline";
 import {
   authorizeKind,
+  CLIENT_PLUGIN_ABI,
   binaryImports,
   PluginImportError,
   wasmSourceKind,
 } from "./component";
 import { PluginNetwork } from "./network";
 import { PluginResources } from "./resources";
-import { approveNetworkGrant } from "./network-approval";
 import { identityKey } from "./tool-hub";
 import {
   assertJson,
@@ -15,7 +18,6 @@ import {
   validateProjection,
   resolveViewState,
   validateBlockSlot,
-  validateBlockTextVariant,
   writePath,
 } from "./schema";
 import {
@@ -39,55 +41,35 @@ import {
   type PluginResult,
   type PluginView,
   type PluginSurfaceDescriptor,
-  type PluginRenderOutput,
   type ViewTarget,
   type RuntimeOptions,
   type SubmitResult,
   type VariablesChange,
-  type Vars,
 } from "./types";
 import type { WorkerReply, WorkerRequest } from "./protocol";
-interface BundledPlugin {
-  id: string;
-  file: string;
-  sha256: string;
-  default_enabled: boolean;
-  supersedes?: string[];
+import {
+  fetchValidatedBundledBytes,
+  readBundledIndex,
+  sha256Hex,
+} from "./registry/bundled";
+import { dispatchPluginEffect } from "./registry/effects";
+import {
+  StalePluginCall,
+  type ActiveToolEntry,
+  type BundledPlugin,
+  type CleanupToolEntry,
+  type Live,
+  type Pending,
+  type PluginEffectContext,
+} from "./registry/types";
+import { VariantRetention, type DecorationSnapshot } from "./registry/variants";
+
+const identityEncoder = new TextEncoder();
+function decorationIdentity(parts: string[]): Promise<string> {
+  return sha256Hex(identityEncoder.encode(parts.map((part) =>
+    `${identityEncoder.encode(part).length}:${part}`).join("")));
 }
-interface Live {
-  worker: Worker;
-  generation: number;
-  vars: Vars;
-  trees: Map<string, PluginRenderOutput>;
-  surfaces: Map<
-    string,
-    { descriptor: PluginSurfaceDescriptor; visible: boolean; revision: number }
-  >;
-  surfaceSequence: number;
-  renderTimes: number[];
-  eventTimes: number[];
-  queue: Promise<unknown>;
-  queued: number;
-  controllers: Map<AbortController, string | undefined>;
-  network: PluginNetwork;
-  resources: PluginResources;
-  ready: boolean;
-  effectIds: Set<number>;
-  effectSequence: number;
-}
-class StalePluginCall extends Error {}
-interface Pending {
-  worker: Worker;
-  generation: number;
-  historyGeneration: number;
-  sessionId: string | null;
-  context: PluginContext;
-  surfaceRevision?: number;
-  isCurrent?: () => boolean;
-  resolve: (r: WorkerReply) => void;
-  reject: (e: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
+export { type BundledPlugin };
 /** A tab-local owner. No Server API is imported; effects use the injected frozen bridge. */
 export class PluginRegistry implements PluginRegistryAPI {
   private readonly store: PluginStore;
@@ -111,33 +93,14 @@ export class PluginRegistry implements PluginRegistryAPI {
     return operation;
   }
   private resultContexts = new WeakMap<PluginResult, PluginContext>();
+  private decorationSnapshots = new WeakMap<PluginContext, DecorationSnapshot>();
   // Streams and native consent have a live user-facing lifecycle. Keep the
   // existing bounded receipt observation for ordinary, potentially mutating HTTP.
   private cancelOnSurfaceHide = new WeakSet<AbortController>();
   private pending = new Map<number, Pending>();
-  private cleanupTools = new Map<
-    string,
-    {
-      instance: Live;
-      identity: PluginToolIdentity;
-      controller: AbortController;
-      expires: number;
-      used: boolean;
-    }
-  >();
+  private cleanupTools = new Map<string, CleanupToolEntry>();
   private toolSeen = new Set<string>();
-  private tools = new Map<
-    string,
-    {
-      pluginId: string;
-      instance: Live;
-      identity: PluginToolIdentity;
-      context: PluginContext;
-      resolve: (value: Json) => void;
-      reject: (error: Error) => void;
-      controller: AbortController;
-    }
-  >();
+  private tools = new Map<string, ActiveToolEntry>();
   private generation = 0;
   private callId = 0;
   private sessionId: string | null = null;
@@ -153,26 +116,32 @@ export class PluginRegistry implements PluginRegistryAPI {
   private disposed = false;
   private initialized?: Promise<void>;
   private slots = new Map<string, BlockSlot & { pluginId: string }>();
-  private variants = new Map<string, BlockTextVariant & { pluginId: string }>();
-  getBlockVariants(blockId: string, sourceText?: string): readonly (BlockTextVariant & { pluginId: string })[] {
-    const source = this.settled.get(blockId)?.payload;
-    if (!source || typeof source !== "object" || Array.isArray(source) ||
-        (sourceText !== undefined && source.text !== sourceText)) return [];
-    return [...this.variants.values()].filter((variant) =>
-      variant.block_id === blockId && this.isEnabled(variant.pluginId) &&
-      this.plugins.get(variant.pluginId)?.status === "ready" &&
-      variant.source_digest === source.source_digest &&
-      variant.history_revision === source.history_revision);
+  private readonly retention = new VariantRetention();
+  getBlockVariants(
+    blockId: string,
+    sourceText?: string,
+  ): readonly (BlockTextVariant & { pluginId: string })[] {
+    return this.retention.getBlockVariants(
+      blockId,
+      sourceText,
+      (pluginId) =>
+        this.isEnabled(pluginId) &&
+        this.plugins.get(pluginId)?.status === "ready",
+    );
   }
-  private variantBytes(variants = this.variants): number {
-    return new TextEncoder().encode(JSON.stringify([...variants.values()])).byteLength;
-  }
-  private retireVariantSurfaces(blockId: string, pluginId?: string, variantId?: string): void {
+  private retireVariantSurfaces(
+    blockId: string,
+    pluginId?: string,
+    variantId?: string,
+  ): void {
     for (const [id, instance] of this.live) {
       if (pluginId !== undefined && pluginId !== id) continue;
       for (const [key, mount] of instance.surfaces) {
-        if (mount.descriptor.target === "block-slot" && mount.descriptor.block_id === blockId &&
-            (variantId === undefined || mount.descriptor.slot_id === variantId)) {
+        if (
+          mount.descriptor.target === "block-slot" &&
+          mount.descriptor.block_id === blockId &&
+          (variantId === undefined || mount.descriptor.slot_id === variantId)
+        ) {
           instance.surfaces.delete(key);
           instance.trees.delete(key);
           for (const [controller, surfaceId] of instance.controllers)
@@ -185,8 +154,6 @@ export class PluginRegistry implements PluginRegistryAPI {
       instance.network.retireStale();
     }
   }
-  private settled = new Map<string, { payload: Json; bytes: number }>();
-  private settledBytes = 0;
   private historyGeneration = 0;
   constructor(private readonly options: RuntimeOptions) {
     this.store = new PluginStore(
@@ -216,77 +183,14 @@ export class PluginRegistry implements PluginRegistryAPI {
   private assertActive(): void {
     if (this.disposed) throw new Error("plugin registry disposed");
   }
-  private async sha256(bytes: Uint8Array): Promise<string> {
-    return [
-      ...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice())),
-    ]
-      .map((x) => x.toString(16).padStart(2, "0"))
-      .join("");
-  }
-  private async readBundledIndex(): Promise<BundledPlugin[]> {
-    this.assertActive();
-    const response = await fetch("/plugins/current.json", {
-      cache: "no-store",
-    });
-    if (!response.ok)
-      throw new Error(`bundled plugin index fetch failed: ${response.status}`);
-    const index = await response.json();
-    this.assertActive();
-    if (
-      !index ||
-      index.version !== 1 ||
-      !Array.isArray(index.plugins) ||
-      index.plugins.length > 64
-    )
-      throw new Error("invalid bundled plugin index or exceeds 64 plugins");
-    const ids = new Set<string>();
-    // Validate every entry before any installation can change persistent state.
-    for (const item of index.plugins) {
-      if (
-        !item ||
-        typeof item.id !== "string" ||
-        !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(item.id) ||
-        typeof item.sha256 !== "string" ||
-        !/^[a-f0-9]{64}$/.test(item.sha256) ||
-        item.file !== `${item.id}/${item.sha256}/plugin.wasm` ||
-        typeof item.default_enabled !== "boolean" ||
-        (item.supersedes !== undefined &&
-          (!Array.isArray(item.supersedes) ||
-            item.supersedes.length > 16 ||
-            item.supersedes.some(
-              (hash: unknown) =>
-                typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash),
-            )))
-      )
-        throw new Error(
-          "invalid bundled component path/hash, default_enabled or supersedes hashes",
-        );
-      if (ids.has(item.id))
-        throw new Error(`duplicate bundled plugin id: ${item.id}`);
-      ids.add(item.id);
-    }
-    return index.plugins;
-  }
   private async installBundled(
     item: BundledPlugin,
     replace: boolean,
     invocation?: { sessionId: string | null; transition: number },
   ): Promise<boolean> {
-    this.assertActive();
-    const binary = await fetch(`/plugins/${item.file}`);
-    if (!binary.ok)
-      throw new Error(
-        `bundled plugin fetch failed: ${item.id}: ${binary.status}`,
-      );
-    const length = binary.headers.get("Content-Length");
-    if (length !== null && Number(length) > LIMITS.componentBytes)
-      throw new Error(`bundled plugin exceeds 16 MiB: ${item.id}`);
-    const bytes = new Uint8Array(await binary.arrayBuffer());
-    if (bytes.length > LIMITS.componentBytes)
-      throw new Error(`bundled plugin exceeds 16 MiB: ${item.id}`);
-    if ((await this.sha256(bytes)) !== item.sha256)
-      throw new Error(`bundled plugin SHA-256 mismatch: ${item.id}`);
-    this.assertActive();
+    const bytes = await fetchValidatedBundledBytes(item, () =>
+      this.assertActive(),
+    );
     if (!replace && this.plugins.has(item.id)) return false;
     await this.importComponent(
       bytes,
@@ -305,7 +209,7 @@ export class PluginRegistry implements PluginRegistryAPI {
       sessionId: this.sessionId,
       transition: this.sessionTransition,
     };
-    const index = await this.readBundledIndex();
+    const index = await readBundledIndex(() => this.assertActive());
     let restored = 0;
     for (const item of index) {
       this.assertActive();
@@ -320,7 +224,7 @@ export class PluginRegistry implements PluginRegistryAPI {
     const installed = await this.store.plugins();
     this.assertActive();
     for (const p of installed) {
-      const artifact = await this.sha256(p.bytes);
+      const artifact = await sha256Hex(p.bytes);
       const referenceAvailable = await this.store.registerArtifactReference(
         p.manifest.id,
         artifact,
@@ -335,7 +239,7 @@ export class PluginRegistry implements PluginRegistryAPI {
     this.publish();
     // Normal startup honors removals. Only an explicit action restores tombstones.
     try {
-      for (const item of await this.readBundledIndex()) {
+      for (const item of await readBundledIndex(() => this.assertActive())) {
         if (this.preferences.tombstones.includes(item.id)) continue;
         const existing = this.plugins.get(item.id);
         if (existing) {
@@ -348,7 +252,7 @@ export class PluginRegistry implements PluginRegistryAPI {
           } catch {
             continue;
           }
-          const hash = await this.sha256(existing.bytes);
+          const hash = await sha256Hex(existing.bytes);
           // Only a declared predecessor authorizes automatic bundled repair.
           if (hash === item.sha256 || !item.supersedes?.includes(hash))
             continue;
@@ -598,7 +502,7 @@ export class PluginRegistry implements PluginRegistryAPI {
       64 * 1024 * 1024
     )
       throw new Error("installed plugin Components exceed 64 MiB total");
-    const artifact = await this.sha256(storedBytes);
+    const artifact = await sha256Hex(storedBytes);
     const referenceAvailable = await this.store.registerArtifactReference(
       id,
       artifact,
@@ -791,9 +695,7 @@ export class PluginRegistry implements PluginRegistryAPI {
     this.sessions = structuredClone(snapshots?.sessions ?? this.sessions);
     this.projects = structuredClone(snapshots?.projects ?? this.projects);
     this.slots.clear();
-    this.variants.clear();
-    this.settled.clear();
-    this.settledBytes = 0;
+    this.retention.clear();
     this.historyGeneration++;
     this.publish();
     await Promise.all(
@@ -900,7 +802,7 @@ export class PluginRegistry implements PluginRegistryAPI {
           );
         if (this.live.get(id) !== instance) return;
         p.providesTools = reply.providesTools;
-        const artifact = await this.sha256(p.bytes);
+        const artifact = await sha256Hex(p.bytes);
         const referenceAvailable = await this.store.registerArtifactReference(
           id,
           artifact,
@@ -942,9 +844,9 @@ export class PluginRegistry implements PluginRegistryAPI {
           p.error =
             "Plugin artifact reference is ambiguous; short discovery is unavailable; use the full SHA-256";
         this.publish();
-        if (this.settled.size) {
+        if (this.retention.settledSize) {
           const history = this.historyGeneration,
-            blocks = [...this.settled.values()].map((entry) => entry.payload);
+            blocks = this.retention.settledPayloads();
           queueMicrotask(() => {
             if (
               this.live.get(id) !== instance ||
@@ -1010,8 +912,7 @@ export class PluginRegistry implements PluginRegistryAPI {
           p.reject(new StalePluginCall("plugin instance ended"));
         }
     }
-    for (const [key, variant] of this.variants)
-      if (variant.pluginId === id) this.variants.delete(key);
+    this.retention.clearPluginVariants(id);
     for (const [key, slot] of this.slots)
       if (slot.pluginId === id) this.slots.delete(key);
     const plugin = this.plugins.get(id);
@@ -1054,11 +955,38 @@ export class PluginRegistry implements PluginRegistryAPI {
         ...authority,
         host_time_ms: Date.now(),
         host_monotonic_ms: performance.now(),
-      },
-      history = this.historyGeneration;
+       },
+       history = this.historyGeneration;
     const surfaceRevision = surface
       ? instance.surfaces.get(surface.surface_id)?.revision
       : undefined;
+    const checkScope = () => {
+      if (
+        this.live.get(id) !== instance ||
+        context.session_id !== this.sessionId ||
+        history !== this.historyGeneration ||
+        (surface &&
+          (instance.surfaces.get(surface.surface_id)?.revision !== surfaceRevision ||
+            instance.surfaces.get(surface.surface_id)?.visible === false))
+      ) throw new StalePluginCall("stale plugin call result discarded");
+    };
+    if (this.require(id).imports.includes(`microcrab:client-plugin/conversation@${CLIENT_PLUGIN_ABI}`)) {
+      const snapshot: DecorationSnapshot = {
+        settledBlocks: this.retention.settledIdentities(),
+        ownedVariants: this.retention.ownedIdentities(id),
+        ownedSlots: [...this.slots.values()]
+          .filter((slot) => slot.pluginId === id)
+          .map((slot) => [slot.block_id, slot.slot_id]),
+      };
+      [context.settled_blocks, context.owned_block_variants, context.owned_block_slots] =
+        await Promise.all([
+          snapshot.settledBlocks,
+          snapshot.ownedVariants,
+          snapshot.ownedSlots,
+        ].map((entries) => Promise.all(entries.map(decorationIdentity))));
+      checkScope();
+      this.decorationSnapshots.set(context, snapshot);
+    }
     args = [...args];
     args[args.length - 1] = JSON.stringify(context);
     const response = await this.send(
@@ -1068,16 +996,7 @@ export class PluginRegistry implements PluginRegistryAPI {
       timeout,
       isCurrent,
     );
-    if (
-      this.live.get(id) !== instance ||
-      context.session_id !== this.sessionId ||
-      history !== this.historyGeneration ||
-      (surface &&
-        (instance.surfaces.get(surface.surface_id)?.revision !==
-          surfaceRevision ||
-          instance.surfaces.get(surface.surface_id)?.visible === false))
-    )
-      throw new StalePluginCall("stale plugin call result discarded");
+    checkScope();
     if (response.type !== "result")
       throw new Error("unexpected plugin call response");
     this.resultContexts.set(response.result, context);
@@ -1133,11 +1052,14 @@ export class PluginRegistry implements PluginRegistryAPI {
   ): void {
     if (this.live.get(id) !== instance) return;
     const invoked = this.resultContexts.get(r);
+    const decoration = invoked && this.decorationSnapshots.get(invoked);
     context ??= invoked;
-    // Preserve explicit surface/tool authority while sharing the actual invocation's
-    // HTTP snapshot with queued imports and the guest's returned JSON effects.
-    if (context && invoked)
+    // Share the actual invocation's HTTP snapshot and decoration proof while
+    // preserving explicit surface/tool authority for its returned effects.
+    if (context && invoked && context !== invoked) {
       context = { ...context, host_http_timeout_ms: invoked.host_http_timeout_ms };
+      if (decoration) this.decorationSnapshots.set(context, decoration);
+    }
     const vars = r.vars_patch
       ? { ...instance.vars, ...r.vars_patch }
       : instance.vars;
@@ -1161,6 +1083,10 @@ export class PluginRegistry implements PluginRegistryAPI {
         seen.add(pair);
         const key = JSON.stringify([id, removal.block_id, removal.slot_id]);
         const existing = slots.get(key);
+        if (!existing && !this.retention.hasSettled(removal.block_id) &&
+            decoration?.ownedSlots.some(([block, slot]) =>
+              block === removal.block_id && slot === removal.slot_id,
+            )) continue;
         if (
           !existing ||
           existing.pluginId !== id ||
@@ -1199,12 +1125,14 @@ export class PluginRegistry implements PluginRegistryAPI {
         throw new Error("plugin exceeds 64 settled slots per call");
       slots = new Map(slots);
       for (const slot of r.block_slots) {
-        if (!this.settled.has(slot.block_id))
+        validateBlockSlot(slot);
+        if (slot.tree) validateProjection(slot.tree, vars);
+        if (!this.retention.hasSettled(slot.block_id)) {
+          if (decoration?.settledBlocks.some(([block]) => block === slot.block_id)) continue;
           throw new Error(
             `decoration target is not a settled block: ${slot.block_id}`,
           );
-        validateBlockSlot(slot);
-        if (slot.tree) validateProjection(slot.tree, vars);
+        }
         slots.set(JSON.stringify([id, slot.block_id, slot.slot_id]), {
           ...slot,
           pluginId: id,
@@ -1216,38 +1144,17 @@ export class PluginRegistry implements PluginRegistryAPI {
     for (const slot of slots.values())
       if (slot.pluginId === id && slot.tree)
         validateProjection(slot.tree, vars);
-    const variants = new Map(this.variants);
-    const variantRetirements: { block_id: string; variant_id: string }[] = [];
-    if (r.block_variants !== undefined || r.remove_block_variants !== undefined) {
+    if (
+      r.block_variants !== undefined ||
+      r.remove_block_variants !== undefined
+    )
       authorizeKind(this.require(id).imports, "block-slots");
-      if ((r.block_variants?.length ?? 0) > 128 || (r.remove_block_variants?.length ?? 0) > 128)
-        throw new Error("block variant per-call quota exceeds 128");
-      const removals = new Set<string>();
-      for (const removal of r.remove_block_variants ?? []) {
-        const key = JSON.stringify([id, removal.block_id, removal.variant_id]);
-        if (removals.has(key)) throw new Error("duplicate block variant removal");
-        removals.add(key);
-        if (!variants.has(key)) throw new Error("block variant removal does not address an existing owned variant");
-        variants.delete(key);
-        variantRetirements.push(removal);
-      }
-      const additions = new Set<string>();
-      for (const variant of r.block_variants ?? []) {
-        validateBlockTextVariant(variant);
-        const key = JSON.stringify([id, variant.block_id, variant.variant_id]);
-        if (additions.has(key) || removals.has(key)) throw new Error("duplicate or conflicting block variant identity");
-        additions.add(key);
-        const source = this.settled.get(variant.block_id)?.payload;
-        if (!source || typeof source !== "object" || Array.isArray(source) || source.kind !== "text" ||
-            source.role !== "assistant" || source.text_truncated === true ||
-            typeof source.text !== "string" || !source.text ||
-            variant.source_digest !== source.source_digest || variant.history_revision !== source.history_revision)
-          throw new Error("block variant does not match a current untruncated settled assistant text source");
-        variants.set(key, { ...variant, pluginId: id });
-      }
-      if (variants.size > 512 || this.settledBytes + this.variantBytes(variants) > LIMITS.retainedBytes)
-        throw new Error("block variant retained count or byte quota exceeded");
-    }
+    const variantPlan = this.retention.planMutations(
+      id,
+      r.block_variants,
+      r.remove_block_variants,
+      decoration,
+    );
     for (const effect of r.effects ?? [])
       authorizeKind(this.require(id).imports, effect.kind);
     // A rejected projection/patch must not publish a terminal tool success or
@@ -1296,8 +1203,8 @@ export class PluginRegistry implements PluginRegistryAPI {
     instance.vars = vars;
     instance.trees = trees;
     this.slots = slots;
-    this.variants = variants;
-    for (const removal of variantRetirements)
+    variantPlan.commit();
+    for (const removal of variantPlan.retirements)
       this.retireVariantSurfaces(removal.block_id, id, removal.variant_id);
     for (const effect of r.effects ?? [])
       void this.effect(
@@ -1378,7 +1285,7 @@ export class PluginRegistry implements PluginRegistryAPI {
       );
     // Cleanup after eviction/reset must not recreate a retired mount.
     if (!previous && !visible) return;
-    if (visible && surface.block_id && !this.settled.has(surface.block_id))
+    if (visible && surface.block_id && !this.retention.hasSettled(surface.block_id))
       throw new StalePluginCall(
         "block surface is not settled in the current history",
       );
@@ -1386,7 +1293,11 @@ export class PluginRegistry implements PluginRegistryAPI {
       visible &&
       surface.target === "block-slot" &&
       !this.slots.has(JSON.stringify([id, surface.block_id, surface.slot_id])) &&
-      !this.variants.has(JSON.stringify([id, surface.block_id, surface.slot_id]))
+      !(
+        surface.block_id &&
+        surface.slot_id &&
+        this.retention.hasVariant(id, surface.block_id, surface.slot_id)
+      )
     )
       throw new StalePluginCall("block slot is absent or retired");
     if (previous?.visible === visible) return;
@@ -1460,7 +1371,7 @@ export class PluginRegistry implements PluginRegistryAPI {
       if (
         !mount.visible ||
         (originRevision !== undefined && mount.revision !== originRevision) ||
-        (surface.block_id && !this.settled.has(surface.block_id))
+        (surface.block_id && !this.retention.hasSettled(surface.block_id))
       )
         throw new StalePluginCall(
           "surface is hidden, retired or outside current settled history",
@@ -1678,54 +1589,24 @@ export class PluginRegistry implements PluginRegistryAPI {
     });
   }
   private rememberSettled(payload: Json): void {
-    if (
-      !payload ||
-      typeof payload !== "object" ||
-      Array.isArray(payload) ||
-      typeof payload.block_id !== "string"
-    )
-      throw new Error("settled block requires block_id");
-    const bytes = new TextEncoder().encode(JSON.stringify(payload)).length,
-      previous = this.settled.get(payload.block_id);
-    if (previous) {
-      this.settledBytes -= previous.bytes;
-      if (JSON.stringify(previous.payload) !== JSON.stringify(payload)) {
-        for (const [key, variant] of this.variants)
-          if (variant.block_id === payload.block_id) {
-            this.variants.delete(key);
-            this.retireVariantSurfaces(variant.block_id, variant.pluginId, variant.variant_id);
-          }
-      }
-    }
-    this.settled.delete(payload.block_id);
-    this.settled.set(payload.block_id, {
-      payload: structuredClone(payload),
-      bytes,
+    this.retention.rememberSettled(payload, {
+      retireVariantSurfaces: (blockId, pluginId, variantId) =>
+        this.retireVariantSurfaces(blockId, pluginId, variantId),
+      deleteSlotsForBlock: (blockId) => {
+        for (const [key, slot] of this.slots)
+          if (slot.block_id === blockId) this.slots.delete(key);
+      },
+      evictLiveBlockSurfaces: (blockId) => {
+        for (const instance of this.live.values()) {
+          for (const [key, mount] of instance.surfaces)
+            if (mount.descriptor.block_id === blockId) {
+              instance.surfaces.delete(key);
+              instance.trees.delete(key);
+            }
+          instance.network.retireStale();
+        }
+      },
     });
-    this.settledBytes += bytes;
-    while (
-      this.settled.size > 512 ||
-      this.settledBytes + this.variantBytes() > LIMITS.retainedBytes - 16384
-    ) {
-      const first = this.settled.entries().next().value;
-      if (!first) break;
-      const [id, entry] = first;
-      this.settled.delete(id);
-      this.settledBytes -= entry.bytes;
-      for (const [key, variant] of this.variants)
-        if (variant.block_id === id) this.variants.delete(key);
-      this.retireVariantSurfaces(id);
-      for (const [key, slot] of this.slots)
-        if (slot.block_id === id) this.slots.delete(key);
-      for (const instance of this.live.values()) {
-        for (const [key, mount] of instance.surfaces)
-          if (mount.descriptor.block_id === id) {
-            instance.surfaces.delete(key);
-            instance.trees.delete(key);
-          }
-        instance.network.retireStale();
-      }
-    }
   }
   observe(phase: string, payload: Json): void {
     try {
@@ -1758,9 +1639,7 @@ export class PluginRegistry implements PluginRegistryAPI {
           }
         }
         this.slots.clear();
-    this.variants.clear();
-        this.settled.clear();
-        this.settledBytes = 0;
+        this.retention.clear();
         this.publish();
       }
       if (phase === "settled-block") this.rememberSettled(payload);
@@ -2114,291 +1993,64 @@ export class PluginRegistry implements PluginRegistryAPI {
     });
     return completion;
   }
-  private async effect(
+  private effectContext(): PluginEffectContext {
+    return {
+      isLive: (pluginId, live) => this.live.get(pluginId) === live,
+      currentContext: (live, context) => this.currentContext(live, context),
+      require: (pluginId) => this.require(pluginId),
+      getCleanupTool: (invocationId) => this.cleanupTools.get(invocationId),
+      getTool: (invocationId) => this.tools.get(invocationId),
+      getHistoryGeneration: () => this.historyGeneration,
+      getSessionId: () => this.sessionId,
+      markCancelOnSurfaceHide: (controller) => {
+        this.cancelOnSurfaceHide.add(controller);
+      },
+      readStorageKv: (pluginId) => this.store.kv(pluginId),
+      writeStorageKv: (pluginId, key, value, signal) =>
+        this.store.writeKV(pluginId, key, value, signal),
+      getSessions: () => this.sessions,
+      getProjects: () => this.projects,
+      applyBlockSlots: (pluginId, live, slots, context) => {
+        const result: PluginResult = { schema_version: 1, block_slots: slots };
+        this.resultContexts.set(result, context);
+        this.apply(pluginId, live, result);
+      },
+      getHandler: () => this.handler,
+      completion: (
+        pluginId,
+        live,
+        requestId,
+        ok,
+        value,
+        error,
+        origin,
+        current,
+      ) =>
+        this.completion(
+          pluginId,
+          live,
+          requestId,
+          ok,
+          value,
+          error,
+          origin,
+          current,
+        ),
+    };
+  }
+  private effect(
     id: string,
     instance: Live,
     effect: PluginEffect,
     context: PluginContext,
   ): Promise<void> {
-    if (
-      this.live.get(id) !== instance ||
-      !this.currentContext(instance, context)
-    )
-      return;
-    authorizeKind(this.require(id).imports, effect.kind);
-    assertJson(effect.payload);
-    if (context.tool_invocation) {
-      if (context.tool_cleanup) {
-        const cleanup = this.cleanupTools.get(
-          context.tool_invocation.invocation_id,
-        );
-        if (
-          !cleanup ||
-          cleanup.used ||
-          effect.kind !== "http" ||
-          !effect.payload ||
-          typeof effect.payload !== "object" ||
-          Array.isArray(effect.payload) ||
-          effect.payload.response_mode !== "discard" ||
-          (effect.payload.method !== undefined && effect.payload.method !== "POST")
-        )
-          throw Error(
-            "Cancellation cleanup permits one bounded resource notification only",
-          );
-        cleanup.used = true;
-      }
-      const surfaceOnly = [
-        "state-change",
-        "state-operation",
-        "storage-set",
-        "storage-remove",
-        "block-slots",
-        "resource-configure",
-      ];
-      if (surfaceOnly.includes(effect.kind))
-        throw Error(
-          "This capability requires an explicit owner surface action",
-        );
-      if (
-        ["http", "ws-open", "ws-send", "ws-close"].includes(effect.kind) &&
-        (effect.kind !== "http" ||
-          !effect.payload ||
-          typeof effect.payload !== "object" ||
-          Array.isArray(effect.payload) ||
-          typeof effect.payload.resource !== "string")
-      )
-        throw Error(
-          "Model plugin networking requires an exact configured resource grant",
-        );
-    }
-    const requestId =
-      effect.request_id ?? 0x80000000 + ++instance.effectSequence;
-    if (requestId > 0xffffffff || instance.effectIds.size >= 65536)
-      throw new Error(
-        "plugin exceeds 65536 asynchronous request identities per instance",
-      );
-    if (instance.effectIds.has(requestId))
-      throw new Error(`duplicate plugin request identity: ${requestId}`);
-    instance.effectIds.add(requestId);
-    if (instance.controllers.size >= LIMITS.pending)
-      throw new Error("plugin exceeds 128 pending asynchronous requests");
-    const controller = new AbortController();
-    instance.controllers.set(controller, context.surface?.surface_id);
-    const toolSignal = context.tool_invocation
-      ? context.tool_cleanup
-        ? this.cleanupTools.get(context.tool_invocation.invocation_id)
-            ?.controller.signal
-        : this.tools.get(context.tool_invocation.invocation_id)?.controller
-            .signal
-      : undefined;
-    const cancelToolEffect = () => controller.abort();
-    toolSignal?.addEventListener("abort", cancelToolEffect, { once: true });
-    if (toolSignal?.aborted) controller.abort();
-    const history = this.historyGeneration;
-    const surfaceRevision = context.surface
-      ? instance.surfaces.get(context.surface.surface_id)?.revision
-      : undefined;
-    let deadlineExceeded = false,
-      completed = false;
-    const finish = (ok: boolean, value?: Json, error?: string): void => {
-      if (
-        completed ||
-        (controller.signal.aborted && !deadlineExceeded) ||
-        this.live.get(id) !== instance ||
-        history !== this.historyGeneration ||
-        context.session_id !== this.sessionId ||
-        (context.surface &&
-          (instance.surfaces.get(context.surface.surface_id)?.revision !==
-            surfaceRevision ||
-            !instance.surfaces.get(context.surface.surface_id)?.visible))
-      )
-        return;
-      completed = true;
-      this.completion(id, instance, requestId, ok, value, error, context);
-    };
-    // The invocation's trusted host context is the shared guest/host snapshot.
-    // Changing a preference never shortens an already admitted request.
-    const payload = effect.payload && typeof effect.payload === "object" && !Array.isArray(effect.payload)
-      ? effect.payload : undefined;
-    const asksNetworkApproval = effect.kind === "resource-configure" &&
-      payload?.methods !== undefined && payload.enabled === true && payload.remove !== true;
-    const streaming = effect.kind === "http" && payload?.response_mode === "sse";
-    if (asksNetworkApproval || streaming) this.cancelOnSurfaceHide.add(controller);
-    const requestTimeout = effect.kind === "http"
-      ? validateHttpRequestTimeout(context.host_http_timeout_ms ?? HTTP_REQUEST_TIMEOUT.defaultMs)
-      : asksNetworkApproval ? 60_000 : 10_000;
-    const timeout = Math.max(1, Math.min(
-      requestTimeout,
-      context.tool_cleanup ? 1000
-        : context.tool_invocation && context.tool_invocation.deadline_ms > 0
-          ? context.tool_invocation.deadline_ms - Date.now()
-          : requestTimeout,
-    ));
-    const timer = setTimeout(
-      () => {
-        // Scope cancellation is silent. A deadline in the current scope must
-        // settle the guest even if the underlying host operation ignores abort.
-        if (controller.signal.aborted) return;
-        deadlineExceeded = true;
-        const error = `plugin host effect exceeded ${timeout}ms deadline`;
-        controller.abort(new Error(error));
-        finish(false, undefined, error);
-        instance.controllers.delete(controller);
-      },
-      timeout,
+    return dispatchPluginEffect(
+      this.effectContext(),
+      id,
+      instance,
+      effect,
+      context,
     );
-    try {
-      let value: Json;
-      if (effect.kind === "resource-list") value = instance.resources.list();
-      else if (effect.kind === "resource-configure")
-        value = await instance.resources.configure(
-          effect.payload,
-          context.user_action === true && !context.tool_invocation,
-          (endpoint, methods) => approveNetworkGrant(
-            `${this.require(id).manifest.name} (${id})`,
-            endpoint,
-            methods,
-            controller.signal,
-          ),
-          controller.signal,
-        );
-      else if (effect.kind.startsWith("storage-")) {
-        const p = effect.payload;
-        if (
-          !p ||
-          typeof p !== "object" ||
-          Array.isArray(p) ||
-          typeof p.key !== "string"
-        )
-          throw new Error("storage effect requires key");
-        if (effect.kind === "storage-get") {
-          value = (await this.store.kv(id))[p.key] ?? null;
-        } else if (
-          effect.kind === "storage-set" ||
-          effect.kind === "storage-remove"
-        ) {
-          if (effect.kind === "storage-set" && typeof p.value !== "string")
-            throw new Error("storage-set requires string value");
-          const cache = await this.store.writeKV(
-            id,
-            p.key,
-            effect.kind === "storage-set" ? (p.value as string) : undefined,
-            controller.signal,
-          );
-          if (this.live.get(id) === instance)
-            instance.worker.postMessage({
-              type: "cache",
-              cache,
-              generation: instance.generation,
-              callId: 0,
-            } satisfies WorkerRequest);
-          value = { ack: true };
-        } else throw new Error(`unsupported storage operation: ${effect.kind}`);
-      } else if (
-        ["http", "ws-open", "ws-send", "ws-close"].includes(effect.kind)
-      )
-        value = await instance.network.execute(
-          effect.kind,
-          effect.payload,
-          controller.signal,
-          requestId,
-          {
-            isCurrent: () =>
-              this.live.get(id) === instance &&
-              this.currentContext(instance, context),
-            event: (requestId, value, current) =>
-              this.completion(
-                id,
-                instance,
-                requestId,
-                true,
-                value,
-                undefined,
-                context,
-                current,
-              ),
-          },
-        );
-      else if (effect.kind === "sessions") value = this.sessions;
-      else if (effect.kind === "projects") value = this.projects;
-      else if (effect.kind === "block-slots") {
-        const p = effect.payload;
-        if (
-          !p ||
-          typeof p !== "object" ||
-          Array.isArray(p) ||
-          !Array.isArray(p.slots)
-        )
-          throw new Error("block-slots requires slots array");
-        const r: PluginResult = {
-          schema_version: 1,
-          block_slots: p.slots as unknown as BlockSlot[],
-        };
-        for (const slot of r.block_slots!) {
-          validateBlockSlot(slot);
-          if (
-            typeof slot.block_id !== "string" ||
-            typeof slot.slot_id !== "string"
-          )
-            throw new Error("invalid block slot identity");
-        }
-        this.apply(id, instance, r);
-        value = { ack: true };
-      } else {
-        if (!this.handler)
-          throw new Error(`no host adapter installed for ${effect.kind}`);
-        const frozen = Object.freeze({ ...context });
-        value = await this.abortable(
-          this.handler({
-            ...effect,
-            pluginId: id,
-            instanceGeneration: instance.generation,
-            sessionId: context.session_id,
-            requestId,
-            context: frozen,
-            signal: controller.signal,
-          }),
-          controller.signal,
-        );
-      }
-      assertJson(value);
-      finish(true, value);
-    } catch (error) {
-      finish(
-        false,
-        undefined,
-        error instanceof Error ? error.message : String(error),
-      );
-    } finally {
-      clearTimeout(timer);
-      toolSignal?.removeEventListener("abort", cancelToolEffect);
-      instance.controllers.delete(controller);
-    }
-  }
-  private abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const abort = () =>
-        reject(
-          signal.reason instanceof Error
-            ? signal.reason
-            : new Error("plugin effect cancelled"),
-        );
-      if (signal.aborted) {
-        abort();
-        return;
-      }
-      signal.addEventListener("abort", abort, { once: true });
-      promise.then(
-        (v) => {
-          signal.removeEventListener("abort", abort);
-          resolve(v);
-        },
-        (e) => {
-          signal.removeEventListener("abort", abort);
-          reject(e);
-        },
-      );
-    });
   }
   dispose(): void {
     this.disposed = true;

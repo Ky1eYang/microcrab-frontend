@@ -1,6 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
 import { nativeBackend } from "./native-fixture";
-import { connectHostUI } from "./host-fixture";
 
 const projects = [
   {

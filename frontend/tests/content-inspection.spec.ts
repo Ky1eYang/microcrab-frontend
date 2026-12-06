@@ -876,7 +876,7 @@ test("JSON tree preserves duplicate occurrences, paused exact source, clip bound
   const source = ` {"obj":${fragment},"obj":1.30E-483,"version":"${digest}"} \n`;
   await mount(page, source);
   const viewer = page.getByTestId("content-viewer");
-  const treeButton = viewer.getByRole("button", { name: "Tree", exact: true });
+  const treeButton = viewer.getByRole("radio", { name: "Tree", exact: true });
   const tree = viewer.getByTestId("object-inspector");
   await expect(tree).toHaveCount(0);
   await (await secondary(viewer, "pause")).click();
@@ -918,7 +918,7 @@ test("Text and Tree share a reading surface and expanded strings stay in the sam
   const pre = surface.locator("pre");
   await expect(pre).toBeVisible();
   const font = await pre.evaluate((el) => getComputedStyle(el).font);
-  await viewer.getByRole("button", { name: "Tree", exact: true }).click();
+  await viewer.getByRole("radio", { name: "Tree", exact: true }).click();
   const expand = surface.getByRole("button", { name: "Expand text", exact: true });
   await expect(expand.locator("svg")).toHaveCSS("rotate", "none");
   await expect(surface).not.toContainText("end of value");
@@ -944,13 +944,13 @@ test("compact display does not become copy evidence and Raw-only never exposes T
     (window as any).__render({projection: toolReferenceProjection(value, "coding-file", "result")});
   });
   const viewer = page.getByTestId("content-viewer");
-  await viewer.getByRole("button", { name: "Tree", exact: true }).click();
+  await viewer.getByRole("radio", { name: "Tree", exact: true }).click();
   const tree = viewer.getByTestId("object-inspector");
   await expect(tree).not.toContainText(digest);
   await tree.getByRole("button", { name: "Copy exact value: version" }).click();
   await expect.poll(() => copied(page)).toBe(digest);
   await page.evaluate(() => (window as any).__render({allowedFormats: ["raw"]}));
-  await expect(viewer.getByRole("button", { name: "Tree", exact: true })).toHaveCount(0);
+  await expect(viewer.getByRole("radio", { name: "Tree", exact: true })).toHaveCount(0);
 });
 
 test("near-response-limit document remains navigable with bounded rows, chunked strings and complete copy", async ({ page }) => {
@@ -958,7 +958,7 @@ test("near-response-limit document remains navigable with bounded rows, chunked 
   await mount(page, source);
   const viewer = page.getByTestId("content-viewer");
   const tree = viewer.getByTestId("object-inspector");
-  await viewer.getByRole("button", { name: "Tree", exact: true }).click();
+  await viewer.getByRole("radio", { name: "Tree", exact: true }).click();
   await expect(tree.getByTestId("json-node")).toHaveCount(3);
   await tree.getByRole("button", { name: "Expand items" }).click();
   await expect(tree.getByTestId("json-node")).toHaveCount(103);
@@ -970,6 +970,6 @@ test("near-response-limit document remains navigable with bounded rows, chunked 
   expect((await tree.textContent())!.length).toBeLessThan(10000);
   await tree.getByRole("button", { name: "Copy exact value: long" }).click();
   expect(await page.evaluate(() => (window as any).__copied?.length)).toBe(1_950_000);
-  await viewer.getByRole("button", { name: "Text", exact: true }).click();
+  await viewer.getByRole("radio", { name: "Text", exact: true }).click();
   await expect(viewer.locator("pre")).toBeVisible();
 });

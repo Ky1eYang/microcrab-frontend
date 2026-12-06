@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import { nativeBackend } from "./native-fixture";
 
-// Exercise production presentation and styles without a provider/backend fixture.
+// Exercise production presentation and styles with the isolated browser backend.
 async function mountImages(page: Page) {
+  await nativeBackend(page, { selectProject: false });
   const errors: string[] = [];
   let omittedRequests = 0;
   page.on("pageerror", (error) => errors.push(error.message));
@@ -22,6 +24,7 @@ const { default: React } = await import('/node_modules/.vite/deps/react.js');
 const { default: ReactDOM } = await import('/node_modules/.vite/deps/react-dom_client.js');
 const { ComposerImages } = await import('/src/features/composer/Images.tsx');
 const { BlockView } = await import('/src/features/views.tsx');
+const { AppProvider } = await import('/src/state/context.tsx');
 const { setActiveLocale } = await import('/src/i18n/index.ts');
 await import('/src/styles/tokens.css');
 await import('/src/styles/chrome.css');
@@ -55,7 +58,7 @@ function Fixture() {
         {partId:'broken-image', mime:'image/png', name:'broken.png', url:'data:image/png;base64,invalid'}])}),
       h(BlockView, {block:block('optimistic', '', [{partId:'optimistic-image', mime:'image/png', url:previewUrl}])})));
 }
-ReactDOM.createRoot(document.getElementById('fixture')).render(h(Fixture));
+ReactDOM.createRoot(document.getElementById('fixture')).render(h(AppProvider, null, h(Fixture)));
 </script></body></html>`,
     }),
   );

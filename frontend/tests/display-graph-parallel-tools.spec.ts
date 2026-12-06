@@ -134,7 +134,7 @@ test("interleaved parallel tool segments keep one first-appearance card per invo
   let live = applySnapshot(childSnapshot());
   for (const record of records.slice(0, 6)) emit(live, record);
   expect(
-    cards(live).map((block) => [block.id, block.callId, block.tool.input]),
+    cards(live).map((block) => [block.id, block.callId, block.tool?.input]),
   ).toEqual([
     ["tool0-first", "t0", { path: "file" }],
     ["tool1-first", "t1", { prompt: "work" }],
@@ -152,7 +152,7 @@ test("interleaved parallel tool segments keep one first-appearance card per invo
     }),
   ]);
   expect(cards(live)[1].kind).toBe("child");
-  expect(cards(live)[1].tool.childSessionId).toBe("child");
+  expect(cards(live)[1].tool?.childSessionId).toBe("child");
   expect(cards(live).filter((block) => block.executionId === 7)).toHaveLength(
     1,
   );
@@ -165,7 +165,7 @@ test("interleaved parallel tool segments keep one first-appearance card per invo
       block.id,
       block.callId,
       block.kind,
-      block.tool.input,
+      block.tool?.input,
       block.payload.text,
     ]),
   ).toEqual(
@@ -173,7 +173,7 @@ test("interleaved parallel tool segments keep one first-appearance card per invo
       block.id,
       block.callId,
       block.kind,
-      block.tool.input,
+      block.tool?.input,
       block.payload.text,
     ]),
   );
@@ -189,7 +189,7 @@ test("parallel tool metadata may arrive after its suffix and admitted index supp
     cards(transcript).map((block) => [
       block.id,
       block.callId,
-      block.tool.input,
+      block.tool?.input,
     ]),
   ).toEqual([
     ["tool0-first", "t0", { path: "file" }],
@@ -213,5 +213,100 @@ test("parallel tool metadata may arrive after its suffix and admitted index supp
     ),
   );
   expect(cards(noId)[0].callId).toBe("t1");
-  expect(cards(noId)[0].tool.input).toEqual({ prompt: "accepted" });
+  expect(cards(noId)[0].tool?.input).toEqual({ prompt: "accepted" });
+});
+
+test("Responses output slots resolve certified results by call ID live and on replay", () => {
+  const assistant = message("mixed", "assistant", "Before tools", {
+    tool_calls: [
+      { id: "t1", name: "read", arguments: { path: "a" } },
+      { id: "t3", name: "grep", arguments: { pattern: "b" } },
+    ],
+  });
+  const records = [
+    chunk(1, "intro", null, "text", "Before tools"),
+    tool(2, "read", "intro", 1, "{}", { initial: true }),
+    tool(3, "grep", "read", 3, "{}", { initial: true }),
+    binding(4, ["intro", "read", "grep"], assistant),
+    ...["read", "grep"].map((name, index) =>
+      canonical(
+        5 + index,
+        `result-${name}`,
+        index === 0 ? "grep" : "result-read",
+        message(`result-${name}`, "tool", `result ${name}`, {
+          call_id: assistant.tool_calls[index].id,
+          tool_name: name,
+          execution_id: 10 + index,
+          execution_session_id: "s1",
+          execution_call_source_id: assistant.canonical_source_id,
+          execution_call_index: index,
+        }),
+      ),
+    ),
+  ];
+  const live = graphTranscript();
+  for (const record of records) emit(live, record);
+  const replay = graphTranscript();
+  replayDisplayObservations(replay, "s1", records);
+  for (const transcript of [live, replay]) {
+    expect(
+      cards(transcript).map((block) => [
+        block.id,
+        block.tool?.name,
+        block.toolCallIndex,
+        block.displayExecutionId,
+        block.tool?.status,
+        block.payload.text,
+      ]),
+    ).toEqual([
+      ["read", "read", 0, 10, "completed", "result read"],
+      ["grep", "grep", 1, 11, "completed", "result grep"],
+    ]);
+  }
+});
+
+test("stream binding rejects conflicting, nonunique and unknown call IDs", () => {
+  for (const conflict of ["fragment", "canonical", "unknown"] as const) {
+    const transcript = graphTranscript();
+    const first = tool(1, "preview", null, 1, "", { initial: true });
+    const suffix = tool(2, "suffix", "preview", 1, "{}", { initial: true });
+    if (conflict === "fragment") suffix.event.id = "t0";
+    if (conflict === "unknown") first.event.id = suffix.event.id = "absent";
+    const accepted = message("accepted", "assistant", "", {
+      tool_calls: [
+        {
+          id: conflict === "canonical" ? "t1" : "t0",
+          name: "read",
+          arguments: {},
+        },
+        { id: "t1", name: "grep", arguments: {} },
+      ],
+    });
+    for (const record of [
+      first,
+      suffix,
+      binding(3, ["preview", "suffix"], accepted),
+    ]) {
+      emit(transcript, record);
+    }
+    expect(cards(transcript)[0].toolCallIndex).toBeUndefined();
+    expect(cards(transcript)[0].responseAdmission).toBe("preview");
+  }
+});
+
+test("two provider streams cannot claim one canonical tool occurrence", () => {
+  const transcript = graphTranscript();
+  const first = tool(1, "first", null, 1, "{}", { initial: true });
+  const second = tool(2, "second", "first", 2, "{}", { initial: true });
+  second.event.id = first.event.id;
+  const accepted = message("accepted", "assistant", "", {
+    tool_calls: [{ id: "t1", name: "read", arguments: {} }],
+  });
+  for (const record of [first, second, binding(3, ["first", "second"], accepted)]) {
+    emit(transcript, record);
+  }
+  expect(cards(transcript).map((block) => block.responseAdmission)).toEqual([
+    "preview",
+    "preview",
+  ]);
 });

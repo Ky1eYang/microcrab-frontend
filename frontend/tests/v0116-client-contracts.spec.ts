@@ -31,7 +31,7 @@ const provider = {
   protocol: "openai-compatible",
   auth: "bearer",
   timeout_ms: 60000,
-  max_response_bytes: 1048576,
+  max_request_bytes: 1048576,
   models: [
     {
       id: "manual",
@@ -153,10 +153,6 @@ test("dedicated history accepts released Final records independently of empty mo
 test("limits keep independent capacities, allow reset by omission, and reject unsafe values", () => {
   expect(LIMIT_FIELDS).toEqual([
     "max_rounds",
-    "max_tool_calls_per_round",
-    "max_context_bytes",
-    "max_tool_output_bytes",
-    "max_tool_image_bytes",
     "max_output_tokens",
     "interaction_timeout_ms",
     "max_pending_executions",
@@ -203,6 +199,19 @@ test("limits keep independent capacities, allow reset by omission, and reject un
 
 test("public Provider validation never admits credentials and manual routes remain explicit", () => {
   expect(() => validateProviderConfig(provider)).not.toThrow();
+  for (const max_request_bytes of [undefined, null, 1]) {
+    expect(() =>
+      validateProviderConfig({ ...provider, max_request_bytes }),
+    ).not.toThrow();
+  }
+  for (const max_request_bytes of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() =>
+      validateProviderConfig({ ...provider, max_request_bytes }),
+    ).toThrow("provider.max_request_bytes");
+  }
+  expect(() =>
+    validateProviderConfig({ ...provider, max_response_bytes: 4096 }),
+  ).toThrow("unknown field");
   const safe = {
     ...provider,
     id: "user:mine",
@@ -225,31 +234,49 @@ test("public Provider validation never admits credentials and manual routes rema
   expect(() =>
     validateProviderConfig({ ...provider, models: [{ id: "a" }, { id: "a" }] }),
   ).toThrow("unique nonempty model");
+  expect(() =>
+    validateProviderConfig({
+      ...provider,
+      headers: { "User-Agent": "pi", "X-Custom": "1" },
+    }),
+  ).not.toThrow();
+  expect(() =>
+    validateProviderConfig({
+      ...provider,
+      headers: { Authorization: "Bearer hijack" },
+    }),
+  ).toThrow("reserved");
+  expect(() =>
+    validateProviderConfig({
+      ...provider,
+      headers: { "X-Foo": "bad\nvalue" },
+    }),
+  ).toThrow("invalid header value");
 });
 
-test("reference sources use canonical type tags and reject stale draft identifiers", () => {
+test("reference mounts validate PersonalLibrary project contract and reject bad ref IDs", () => {
   expect(() =>
     validateReferences({
-      revision: 4,
-      sources: [
-        { type: "host_path", path: "AGENTS.md" },
-        { type: "host_glob", root: ".", pattern: "docs/*.md" },
-        { type: "directory_url", url: "https://example.test/references/" },
-      ],
+      project_id: "project-1",
+      ref_ids: ["ref_0123456789abcdef"],
+      items: [],
     }),
   ).not.toThrow();
   expect(() =>
     validateReferences({
-      revision: 4,
-      sources: [{ kind: "host_path", path: "AGENTS.md" }],
+      project_id: "project-1",
+      ref_ids: ["bad-id"],
+      items: [],
     }),
-  ).toThrow("unknown field");
+  ).toThrow("expected ref_* id");
   expect(() =>
     validateReferences({
-      revision: 4,
-      sources: [{ type: "host_path", path: "AGENTS.md", id: "draft-1" }],
+      project_id: "project-1",
+      ref_ids: [],
+      items: [],
+      extra: 1,
     }),
-  ).toThrow("id: unknown field");
+  ).toThrow("unknown field");
 });
 
 test("Session kind controls task input independently of parent permission visibility", () => {

@@ -16,8 +16,8 @@ test("dictionaries have identical keys and placeholder sets", () => {
 });
 
 for (const [locale, chat, trajectory, detached, placeholder] of [
-  ["zh-CN", "对话", "轨迹", "未连接", "问点什么，输入 / 查看操作"],
-  ["en", "Chat", "Trajectory", "Not connected", "Ask anything, / for actions"],
+  ["zh-CN", "对话", "轨迹", "未连接", "可以先写草稿，重新连接项目 Host 后才能发送。"],
+  ["en", "Chat", "Trajectory", "Not connected", "You can draft here. Reconnect the project Host to send."],
 ] as const)
   test(`${locale} header tabs, host chip and composer placeholder are localized`, async ({
     page,

@@ -43,6 +43,18 @@ const reasons = new Set([
   "arithmetic",
   "other",
 ]);
+const canonicalCancelMessages: Record<string, readonly string[]> = {
+  user_requested: ["Stopped by user"],
+  session_closed: ["Interrupted: Session closed"],
+  state_replaced: ["Interrupted: Session state replaced"],
+  client_tool_disconnected: ["Interrupted: Client tool executor disconnected"],
+  host_detached: ["Interrupted: Host connection detached"],
+  "host_detached.disconnected": ["Interrupted: Host connection disconnected"],
+  "host_detached.replaced": ["Interrupted: Host connection replaced"],
+  "host_detached.lease_expired": ["Interrupted: Host lease expired"],
+  "host_detached.binding_mismatch": ["Interrupted: Host binding no longer matches"],
+  "host_detached.unavailable": ["Interrupted: Host connection unavailable"],
+};
 const timeoutFacts = [
   "timeout_ms",
   "elapsed_ms",
@@ -104,16 +116,36 @@ export function failureText(value: unknown): string {
     details = failure.details ?? {};
   if (failure.code === "provider" && details.provider_code === "empty_assistant_response")
     return t(details.reasoning_present === true ? "failure.emptyReasoningResponse" : "failure.emptyResponse");
+  if (
+    failure.code === "provider" &&
+    details.provider_code === "model_output_limit" &&
+    typeof details.max_output_tokens === "number"
+  ) {
+    const limit = t("failure.modelOutputLimit", { limit: details.max_output_tokens });
+    return typeof details.output_tokens === "number"
+      ? `${limit}\n\n${t("failure.modelOutputUsage", { count: details.output_tokens })}`
+      : limit;
+  }
   if (failure.code === "cancelled") {
     const reason = details.cancel_reason;
     if (typeof reason !== "string" || !cancelReasons.has(reason))
       return failure.message;
     const hostCode = details.host_detach_code;
+    const key =
+      reason === "host_detached" && typeof hostCode === "string"
+        ? `host_detached.${hostCode}`
+        : reason;
     const label =
       reason === "host_detached" && typeof hostCode === "string"
         ? t(`stopReason.host.${hostCode}`)
         : t(`stopReason.${reason}`);
-    return label === failure.message ? label : `${label}\n\n${failure.message}`;
+    const message = failure.message.trim();
+    const redundant =
+      !message ||
+      message === label ||
+      message === "Operation cancelled" ||
+      (canonicalCancelMessages[key]?.includes(message) ?? false);
+    return redundant ? label : `${label}\n\n${failure.message}`;
   }
   if (failure.code === "continuation_pending")
     return t("composer.inbox.sendContinuation");

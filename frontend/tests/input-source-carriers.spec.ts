@@ -9,7 +9,6 @@ import {
   computeTurns,
   createBlock,
   createTranscript,
-  sessionView,
 } from "../src/client/projector";
 import { latestUser } from "../src/features/shared";
 import { hasVisibleContent } from "../src/client/conversation/definitions";
@@ -134,8 +133,8 @@ test("carrier input boundaries remain model turns but only direct inputs count a
     null,
     5,
   ]);
-  expect(latestUser({ blocks: blocks.slice(0, 5) })?.messageId).toBe("human1");
-  expect(latestUser({ blocks })?.messageId).toBe("human2");
+  expect(latestUser({ ...createTranscript(), blocks: blocks.slice(0, 5) })?.messageId).toBe("human1");
+  expect(latestUser({ ...createTranscript(), blocks })?.messageId).toBe("human2");
   expect(
     blocks.filter(
       (block) =>
@@ -222,6 +221,7 @@ test("real conversation shows all carrier bodies with escaped source/exchange la
   await mount(page);
   await expect(page.getByTestId("chat-message")).toHaveCount(6);
   await expect(page.getByTestId("input-source-label")).toHaveCount(4);
+  await expect(page.locator("header[data-testid='input-source-label'] + .input-card-body")).toHaveCount(4);
   await expect(
     page
       .getByTestId("input-source-label")
@@ -235,7 +235,7 @@ test("real conversation shows all carrier bodies with escaped source/exchange la
   await expect(
     page
       .getByTestId("input-source-label")
-      .filter({ hasText: "External speaker · bridge_one" }),
+      .filter({ hasText: "External sender · bridge_one" }),
   ).toHaveCount(2);
   await expect(page.getByTestId("undo-user-block")).toHaveCount(2);
   expect(
@@ -286,7 +286,7 @@ test("source identities are escaped text and malformed projected sources show sa
     second.payload.text = "Other body";
     second.payload.source = {
       external: { identity: "bridge", key: "secret-never-display" },
-    };
+    } as unknown as NativeInputSource;
     setActiveLocale("en");
     (window as any).__root.render(
       React.createElement(

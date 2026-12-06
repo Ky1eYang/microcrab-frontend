@@ -1,5 +1,5 @@
-import { applyDisplayGraphEnvelope } from "../client/display-graph";
-import { applySnapshot, replayDisplayObservations } from "../client/projector";
+import { applyDisplayWindow } from "../client/display-window";
+import { applySnapshot } from "../client/projector";
 import type { NativeChildDetail, Transcript } from "../client/types";
 import { childText } from "./childPresentation";
 
@@ -34,10 +34,8 @@ export function childTranscript(detail: NativeChildDetail): Transcript {
   });
   transcript.connected = false;
   transcript.sessionStatus = childText(detail.status) || "unknown";
-  for (const graph of detail.display_graph_pages ?? [])
-    applyDisplayGraphEnvelope(transcript, detail.id, graph);
-  if (detail.display_records)
-    replayDisplayObservations(transcript, detail.id, detail.display_records);
+  if (detail.display_blocks)
+    applyDisplayWindow(transcript, detail.id, detail.display_blocks);
   transcript.displayCoverage =
     detail.display_coverage ?? detail.display?.coverage;
   for (const block of transcript.blocks) {

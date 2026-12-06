@@ -250,12 +250,7 @@ test("both selectors consult the same dirty document guard; disable falls back a
       ),
     ),
   ).toBe(false);
-  await page.getByTestId("plugins-manage").click();
-  expect(
-    await page.evaluate(
-      () => (window as any).sidebarFixture.actions.at(-1).type,
-    ),
-  ).toBe("OpenPlugins");
+  await expect(page.getByTestId("plugins-manage")).toHaveCount(0);
 });
 
 for (const [viewport, saved, expected] of [

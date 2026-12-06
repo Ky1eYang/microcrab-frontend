@@ -52,7 +52,7 @@ for (const variant of [
         try {
           const subscription = await socket.open(
             "s1",
-            { display_watermark: 0 },
+            {},
             { event: (event) => events.push(event.event) },
           );
           return {

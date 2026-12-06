@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { activeLocale, subscribeLocale, t } from "../i18n";
 import type { CitationScope } from "./citations/context";
-import { Markdown, type RichMarkdownContext } from "./views";
+import { Markdown, type RichMarkdownContext } from "./views/Markdown";
 
 // These plugins install the same CommonMark/GFM/math parser syntax as Markdown.
 // Heading attributes are a subsequent transform and do not change source spans.

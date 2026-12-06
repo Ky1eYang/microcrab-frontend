@@ -4,14 +4,21 @@ import { trapFocus } from "../../client/viewport";
 import { useApp } from "../../state";
 import { selectedModel } from "../../state/model";
 import { applySnapshot } from "../../client";
-import { Icon } from "../shared";
+import { Icon, agentLabel } from "../shared";
 import { diagnosticMessage, reportDiagnostic } from "../../client/diagnostics";
 import { t } from "../../i18n";
 import { Markdown } from "../views";
+import { modelKey } from "../ModelCombobox";
+import {
+  readRecentModels,
+  recentModelScope,
+  rememberModel,
+  RECENT_MODEL_LIMIT,
+} from "../modelRecents";
 
 export function SearchDialog() {
   const { state, dispatch } = useApp(),
-    p = state.popup;
+    p = state.popup.type === "search" ? state.popup : { type: "search" as const, query: "" };
   const sessionLabel = referenceLabels("session", state.sessions.map((row) => row.id));
   const sessions = state.sessions.filter(
     (s) =>
@@ -71,7 +78,12 @@ export function SearchDialog() {
       live = false;
     };
   }, [selected?.id, state.connection, state.sessionId]);
-  const emit = (type: string, value?: unknown) => dispatch({ type, value });
+  const emit = (type: import("../../client/types").AppAction["type"], value?: unknown) =>
+    dispatch(
+      (value === undefined
+        ? { type }
+        : { type, value }) as import("../../client/types").AppAction,
+    );
   const dialog = useRef<HTMLDivElement>(null);
   // Modal keyboard contract (same as SessionPermissionsDialog): Tab and
   // Shift+Tab cycle inside the dialog, Escape closes, and focus returns to the opener.
@@ -188,7 +200,7 @@ export function SearchDialog() {
                         {s.agent && (
                           <span className="search-result-agent">
                             {" "}
-                            • {s.agent}
+                            • {agentLabel(s.agent)}
                           </span>
                         )}
                       </div>
@@ -240,7 +252,9 @@ export function SearchDialog() {
                         [t("search.session.status"), selected.status, ""],
                         [
                           t("search.session.agent"),
-                          selected.agent ?? t("search.session.defaultAgent"),
+                          selected.agent
+                            ? agentLabel(selected.agent)
+                            : t("search.session.defaultAgent"),
                           "",
                         ],
                         ...(selected.model
@@ -299,7 +313,7 @@ export function SearchDialog() {
 }
 export function ModelDialog() {
   const { state, dispatch } = useApp(),
-    query = state.popup.query ?? "";
+    query = state.popup.type === "modelSelect" ? state.popup.query : "";
   useEffect(() => {
     void dispatch({ type: "LoadModelMetadata" });
   }, []);
@@ -320,6 +334,22 @@ export function ModelDialog() {
       .includes(query.trim().toLowerCase()),
   );
   const providers = [...new Set(filtered.map((m) => m.providerId))].sort();
+  const scope = recentModelScope(state.apiBase, state.authSession);
+  const keyFor = (model: (typeof state.availableModels)[number]) =>
+    modelKey({ provider_id: model.providerId, model: model.id });
+  const currentKey = currentModel ? keyFor(currentModel) : undefined;
+  const availableByKey = new Map(state.availableModels.map((model) => [keyFor(model), model]));
+  const recent = query.trim()
+    ? []
+    : readRecentModels(scope).flatMap((key) => {
+        const model = availableByKey.get(key);
+        return model ? [model] : [];
+      }).slice(0, RECENT_MODEL_LIMIT);
+  const recentKeys = new Set(recent.map(keyFor));
+  const select = (model: (typeof state.availableModels)[number]) => {
+    void dispatch({ type: "SelectDraftModel", value: model });
+    rememberModel(scope, keyFor(model));
+  };
   return (
     <div className="overlay">
       <div
@@ -353,6 +383,46 @@ export function ModelDialog() {
           </button>
         </div>
         <div className="model-dialog-body">
+          {recent.length > 0 && (
+            <div className="model-provider-group model-recent-group">
+              <div className="model-provider-title">{t("search.model.recent")}</div>
+              {recent.map((model) => {
+                const selected = keyFor(model) === currentKey;
+                return (
+                  <button
+                    type="button"
+                    className="model-recent-row"
+                    data-testid="model-recent-item"
+                    data-selected={selected}
+                    key={keyFor(model)}
+                    disabled={selectionDisabled}
+                    title={
+                      selectionDisabled ? t("search.model.locked") : undefined
+                    }
+                    onClick={() => select(model)}
+                  >
+                    <span className="model-item-left">
+                      <span className="model-item-icon" aria-hidden="true">
+                        <Icon name="model" size={16} />
+                      </span>
+                      <span className="model-item-info">
+                        <span className="model-recent-name">{model.name}</span>
+                        <span className="model-item-id">
+                          {model.providerId}/{model.id}
+                        </span>
+                      </span>
+                    </span>
+                    {selected && (
+                      <span className="model-selected-badge">
+                        <Icon name="check" size={14} aria-hidden="true" />{" "}
+                        {t("search.model.selected")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {!state.availableModels.length ? (
             <div className="search-empty-state">
               <Icon
@@ -378,17 +448,20 @@ export function ModelDialog() {
               </p>
             </div>
           ) : (
-            providers.map((provider) => (
-              <div className="model-provider-group" key={provider}>
-                <div className="model-provider-title">
-                  <span>{provider.toUpperCase()}</span>
-                  <span className="search-list-count">
-                    {filtered.filter((m) => m.providerId === provider).length}
-                  </span>
-                </div>
-                {filtered
-                  .filter((m) => m.providerId === provider)
-                  .map((m) => {
+            providers.map((provider) => {
+              const groupRows = filtered.filter(
+                (m) => m.providerId === provider && !recentKeys.has(keyFor(m)),
+              );
+              if (!groupRows.length) return null;
+              return (
+                <div className="model-provider-group" key={provider}>
+                  <div className="model-provider-title">
+                    <span>{provider.toUpperCase()}</span>
+                    <span className="search-list-count">
+                      {groupRows.length}
+                    </span>
+                  </div>
+                  {groupRows.map((m) => {
                     const selected =
                       currentModel?.id === m.id &&
                       currentModel?.providerId === provider;
@@ -404,9 +477,7 @@ export function ModelDialog() {
                             ? t("search.model.locked")
                             : undefined
                         }
-                        onClick={() =>
-                          dispatch({ type: "SelectDraftModel", value: m })
-                        }
+                        onClick={() => select(m)}
                       >
                         <div className="model-item-left">
                           <span className="model-item-icon" aria-hidden="true">
@@ -428,8 +499,9 @@ export function ModelDialog() {
                       </button>
                     );
                   })}
-              </div>
-            ))
+                </div>
+              );
+            })
           )}
         </div>
         <div className="model-dialog-footer">
@@ -459,7 +531,7 @@ export function ModelDialog() {
           <span className="model-footer-stats">
             {t("search.model.count", {
               total: state.availableModels.length,
-              shown: filtered.length,
+              shown: filtered.length - recent.length,
             })}
           </span>
           <button

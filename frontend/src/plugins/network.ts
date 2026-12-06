@@ -1,4 +1,5 @@
 import { deliverHttpSse, readHttpResponse } from "./http-response";
+import { executePluginHttpFetch } from "../client/plugin-network";
 import type { PluginResources } from "./resources";
 import { LIMITS, type Json, type PluginManifest } from "./types";
 interface SocketScope {
@@ -146,16 +147,11 @@ export class PluginNetwork {
       };
       try {
         if (!current()) throw Error("HTTP request was cancelled");
-        const response = await fetch(url, {
+        const response = await executePluginHttpFetch(url, {
           method,
           headers,
           body: typeof p.body === "string" ? p.body : undefined,
           signal,
-          mode: "cors",
-          redirect: "error",
-          credentials: "omit",
-          referrerPolicy: "no-referrer",
-          cache: "no-store",
         });
         let body = "";
         if (streaming) {

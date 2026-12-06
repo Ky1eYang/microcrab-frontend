@@ -4,11 +4,13 @@ import type { ReactNode } from "react";
 export function ComposerSurface({
   menu,
   clip,
+  expanded,
   children,
 }: {
   menu?: ReactNode;
   /** When true, clip the rounded box (offline notice-bar). */
   clip?: boolean;
+  expanded?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -17,6 +19,7 @@ export function ComposerSurface({
       <div
         className="home-composer-box"
         data-testid="composer"
+        data-expanded={expanded || undefined}
         data-clip={clip ? "true" : undefined}
       >
         {children}

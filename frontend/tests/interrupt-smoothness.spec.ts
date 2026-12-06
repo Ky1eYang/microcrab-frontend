@@ -11,8 +11,11 @@ const identity = {
   round: 1,
 };
 
-async function streaming(page: Page) {
-  const backend = await nativeBackend(page);
+async function streaming(
+  page: Page,
+  options: Parameters<typeof nativeBackend>[1] = {},
+) {
+  const backend = await nativeBackend(page, options);
   backend.snapshot().session.status = "running";
   await page.goto("/#session/s1");
   await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
@@ -37,7 +40,7 @@ async function streaming(page: Page) {
 
 /** Clicks Stop in-page and samples the DOM until the live block reads stopped
  * and the composer offers Send; both are relative to the click. */
-async function clickStop(page: Page) {
+async function clickStop(page: Page): Promise<{ stopMs: number | null; readyMs: number | null }> {
   return page.evaluate(async () => {
     const stop = document.querySelector<HTMLButtonElement>(
       '[data-testid="composer-stop"]',
@@ -152,29 +155,11 @@ test("a send during the stop's wind-down waits for settlement instead of joining
 });
 
 test("a rejected stop restores the busy composer", async ({ page }) => {
-  await streaming(page);
-  await page.evaluate(() => {
-    const original = WebSocket.prototype.send;
-    WebSocket.prototype.send = function (data) {
-      if (typeof data === "string" && data.includes('"session.interrupt"')) {
-        const parsed = JSON.parse(data);
-        setTimeout(() =>
-          this.dispatchEvent(
-            new MessageEvent("message", {
-              data: JSON.stringify({
-                v: 1,
-                type: "result",
-                request_id: parsed.request_id,
-                ok: false,
-                error: { code: "unavailable", message: "stop refused" },
-              }),
-            }),
-          ),
-        );
-        return;
-      }
-      return original.call(this, data);
-    };
+  await streaming(page, {
+    sessionCommand: (command) =>
+      command.method === "session.interrupt"
+        ? { error: { code: "unavailable", message: "stop refused" } }
+        : undefined,
   });
   await page.getByTestId("composer-stop").click();
   await expect(page.getByText("stop refused")).toBeVisible();

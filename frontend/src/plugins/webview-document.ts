@@ -51,7 +51,7 @@ export function jsonRejection(value: unknown): JsonRejection | null {
   }
 }
 
-export function boundedJson(value: unknown): value is Json {
+export function isBoundedWebviewJson(value: unknown): value is Json {
   return jsonRejection(value) === null;
 }
 

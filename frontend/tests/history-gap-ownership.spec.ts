@@ -131,6 +131,10 @@ test("gap recovery follows an advancing target through four pages and keeps idle
   ).toBeVisible();
   const tools = page.getByTestId("tool-row");
   await expect(tools).toHaveCount(2);
+  install(snapshot, 210, 221, 221);
+  backend.publish(structuredClone(snapshot)); // References 210–219 without resending their bodies.
+  const composer = page.getByTestId("composer").locator("textarea");
+  await composer.fill("Draft while a history read is pending");
   for (let index = 0; index < 4; index++) {
     await expect.poll(() => reads.length).toBe(index + 1);
     expect(reads[index].after).toBe([9, 73, 137, 201][index]);
@@ -147,8 +151,12 @@ test("gap recovery follows an advancing target through four pages and keeps idle
       ).toBeVisible();
     }
     const start = reads[index].after + 1;
-    reads[index].resolve(range(start, Math.min(start + 64, 220), 220));
+    reads[index].resolve(range(start, Math.min(start + 64, 221), 221));
   }
+  await expect(page.getByText("Gap record 220", { exact: true })).toHaveCount(1);
+  await expect(composer).toHaveValue("Draft while a history read is pending");
+  expect(backend.sessionSockets).toHaveLength(1);
+  expect(backend.commands.filter(({ method }) => method === "turn.queue")).toHaveLength(0);
   await expect(page.getByText("Gap record 219", { exact: true })).toHaveCount(
     1,
   );

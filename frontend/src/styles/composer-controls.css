@@ -280,3 +280,43 @@
   flex-shrink: 1;
   min-width: 0;
 }
+
+.composer-editor {
+  position: relative;
+}
+
+.composer-expand-btn {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.composer-expand-btn:hover {
+  color: var(--text);
+}
+
+.composer-editor:has(> .composer-expand-btn) > .home-composer-textarea {
+  padding-inline-end: 36px;
+}
+
+.conversation-input-anchor .home-composer-box[data-expanded="true"] > .composer-editor > .home-composer-textarea {
+  min-height: min(45dvh, 420px);
+  max-height: min(70dvh, 720px);
+}
+
+@media (max-height: 520px) {
+  .conversation-input-anchor .home-composer-box[data-expanded="true"] > .composer-editor > .home-composer-textarea {
+    min-height: min(36dvh, 200px);
+    max-height: 55dvh;
+  }
+}

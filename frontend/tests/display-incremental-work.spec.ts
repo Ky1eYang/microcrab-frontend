@@ -1,10 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { applySnapshot, flushProjectedDisplay } from "../src/client/projector";
-import {
-  applyDisplayBatch,
-  DisplayFragments,
-  replayDisplayObservations,
-} from "../src/client/display-replay";
+import { replayDisplayObservations } from "../src/client/live-display";
 import {
   cloneDisplayGraph,
   displayProjectionWork,
@@ -15,9 +11,7 @@ import {
   registryPublicationWork,
 } from "../src/client/conversation/registry";
 import type {
-  NativeDisplayBatch,
   NativeDisplayRecord,
-  NativeEvent,
   Transcript,
 } from "../src/client/types";
 import {
@@ -47,22 +41,6 @@ function fullReference(t: Transcript, records: NativeDisplayRecord[]): void {
 function rows(t: Transcript) {
   return graphRows(t).map((block) => structuredClone(block));
 }
-function batch(
-  records: NativeDisplayRecord[],
-  after = 0,
-  through = records.at(-1)?.sequence ?? after,
-): NativeDisplayBatch {
-  return {
-    records,
-    after,
-    scanned_through: through,
-    high_water: through,
-    next_cursor: null,
-    history_lineage: "selected",
-    coverage: "available",
-  };
-}
-
 test("one batch composes once and explicit ingestion does not publish intermediate rows", () => {
   const t = graphTranscript();
   const records = [
@@ -70,11 +48,11 @@ test("one batch composes once and explicit ingestion does not publish intermedia
     chunk(2, "a", null, "text", "b", { first: 1, offset: 1 }),
   ];
   const before = displayProjectionWork.compositions;
-  expect(applyDisplayBatch(t, "s1", batch(records))).toBe(true);
+  replayDisplayObservations(t, "s1", records);
   expect(displayProjectionWork.compositions - before).toBe(1);
   expect(graphRows(t)[0].payload.text).toBe("ab");
   const next = chunk(3, "a", null, "text", "c", { first: 1, offset: 2 });
-  expect(applyDisplayBatch(t, "s1", batch([next], 2), false)).toBe(true);
+  replayDisplayObservations(t, "s1", [next], false);
   expect(graphRows(t)[0].payload.text).toBe("ab");
   expect(t.displayReplay!.watermark).toBe(3);
   flushProjectedDisplay(t, "s1");
@@ -232,24 +210,6 @@ test("frozen prior graph remains pure through snapshot, terminal and fork remap 
   expect(graphRows(next)[0].validated).toBe(true);
 });
 
-test("page scan watermark does not cross missing pages or stale lineage", () => {
-  const t = graphTranscript();
-  expect(
-    applyDisplayBatch(
-      t,
-      "s1",
-      batch([chunk(5, "a", null, "text", "a")], 4, 8),
-      false,
-    ),
-  ).toBe(true);
-  expect(t.displayReplay!.watermark).toBe(0);
-  const stale = { ...batch([], 0, 4), history_lineage: "other" };
-  expect(applyDisplayBatch(t, "s1", stale, false)).toBe(false);
-  expect(t.displayReplay!.watermark).toBe(0);
-  expect(applyDisplayBatch(t, "s1", batch([], 0, 4), false)).toBe(true);
-  expect(t.displayReplay!.watermark).toBe(5);
-});
-
 test("registry detects in-place completion and nested metadata with independent child ownership", () => {
   const main = graphTranscript();
   replayDisplayObservations(main, "s1", [chunk(1, "a", null, "text", "body")]);
@@ -278,53 +238,6 @@ test("registry detects in-place completion and nested metadata with independent 
   expect(publishTranscript(mainRegistry, main)).toBe("none");
   mainRegistry.dispose();
   childRegistry.dispose();
-});
-
-function fragment(index: number, text: string, last = false): NativeEvent {
-  return {
-    v: 1,
-    type: "event",
-    session_id: "s1",
-    subscription_id: "sub",
-    generation: "g",
-    sequence: index + 1,
-    event: "display.fragment",
-    data: {
-      id: "page",
-      index,
-      text,
-      last,
-      event: "display.batch",
-      history_lineage: "selected",
-    },
-  } as NativeEvent;
-}
-test("fragment failures are explicit, never parsed into committed display pages", () => {
-  const fragments = new DisplayFragments();
-  expect(fragments.receive(fragment(0, "{"))).toBeNull();
-  expect(fragments.receive(fragment(2, "}", true))).toBeNull();
-  expect(fragments.takeFailure()).toContain("out-of-order");
-  expect(fragments.takeFailure()).toBeNull();
-  expect(fragments.receive(fragment(0, "invalid", true))).toBeNull();
-  expect(fragments.takeFailure()).toContain("JSON");
-  const payload = JSON.stringify(batch([]));
-  expect(fragments.receive(fragment(0, payload, true))!.event).toBe(
-    "display.batch",
-  );
-});
-
-test("fragment aggregate limit includes UTF-8 bytes across scopes and resets on generation", () => {
-  const fragments = new DisplayFragments();
-  // Reuse one bounded chunk; no giant serialized fixture or private data.
-  const text = "\u03bb".repeat(512 * 1024);
-  for (let index = 0; index < 128; index++)
-    expect(fragments.receive(fragment(index, text))).toBeNull();
-  expect(fragments.takeFailure()).toBeNull();
-  expect(fragments.receive(fragment(128, "\u03bb"))).toBeNull();
-  expect(fragments.takeFailure()).toContain("128 MiB");
-  const event = fragment(0, JSON.stringify(batch([])), true);
-  event.generation = "new";
-  expect(fragments.receive(event)!.event).toBe("display.batch");
 });
 
 test("missing ancestry and terminal byte totals never certify omitted content", () => {

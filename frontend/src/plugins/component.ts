@@ -66,20 +66,20 @@ export function wasmSourceKind(bytes: Uint8Array): "core" | "component" {
 function requireComponentType(bytes: Uint8Array): void {
   let pos = 8;
   let found = false;
-  const invalid = (detail: string): never => {
+  function invalid(detail: string): never {
     throw new PluginImportError("invalid-core-module", detail);
-  };
+  }
   const uint = (end: number): number => {
     let value = 0;
     for (let shift = 0; shift <= 28; shift += 7) {
-      if (pos >= end) return invalid("truncated core module section LEB");
+      if (pos >= end) invalid("truncated core module section LEB");
       const byte = bytes[pos++]!;
       if (shift === 28 && byte & 0xf0)
-        return invalid("core module section LEB exceeds u32");
+        invalid("core module section LEB exceeds u32");
       value += (byte & 127) * 2 ** shift;
       if (!(byte & 128)) return value;
     }
-    return invalid("invalid core module section LEB");
+    invalid("invalid core module section LEB");
   };
   while (pos < bytes.length) {
     const section = bytes[pos++]!;
@@ -96,7 +96,7 @@ function requireComponentType(bytes: Uint8Array): void {
           bytes.subarray(pos, pos + size),
         );
       } catch {
-        return invalid("invalid UTF-8 core custom section name");
+        invalid("invalid UTF-8 core custom section name");
       }
       if (
         (name === "component-type" || name.startsWith("component-type:")) &&

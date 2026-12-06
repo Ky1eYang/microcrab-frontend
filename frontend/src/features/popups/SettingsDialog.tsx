@@ -1,6 +1,7 @@
 import { referenceLabels } from "../referenceLabels";
 import { ExternalSpeakersSettings } from "./ExternalSpeakersSettings";
-import { OwnerSettings, ProvidersSettings } from "./OwnerSettings";
+import { WispSettings } from "./wisp-settings";
+import { OwnerSettings } from "./OwnerSettings";
 import {
   browserHostOrigins,
   resetBrowserHostOrigins,
@@ -17,6 +18,7 @@ import { unsupported } from "../../client/unsupported";
 import type { ReactNode } from "react";
 import { ClientToolsSettings } from "../ClientToolsSettings";
 import { buildSha256, frontendSha256 } from "../../client/build-identity";
+import { SegmentedControl } from "../../ui/SegmentedControl";
 import "../../styles/settings-dialog.css";
 
 const THEME_OPTIONS: [ThemePreference, string][] = [
@@ -25,7 +27,6 @@ const THEME_OPTIONS: [ThemePreference, string][] = [
   ["system", "settingsDlg.theme.system"],
 ];
 
-/** Three-way theme picker following the WAI-ARIA radio group pattern. */
 function ThemeRadioGroup({
   value,
   onChange,
@@ -33,46 +34,18 @@ function ThemeRadioGroup({
   value: ThemePreference;
   onChange: (value: ThemePreference) => void;
 }) {
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const move = (from: number, step: number) => {
-    const next = (from + step + THEME_OPTIONS.length) % THEME_OPTIONS.length;
-    onChange(THEME_OPTIONS[next][0]);
-    refs.current[next]?.focus();
-  };
   return (
-    <div
-      className="segmented"
-      role="radiogroup"
-      aria-label={t("settingsDlg.themeMode")}
-      data-testid="theme-options"
-    >
-      {THEME_OPTIONS.map(([option, label], index) => (
-        <button
-          key={option}
-          ref={(el) => {
-            refs.current[index] = el;
-          }}
-          type="button"
-          role="radio"
-          className="segmented-option"
-          aria-checked={value === option}
-          tabIndex={value === option ? 0 : -1}
-          data-testid={`theme-option-${option}`}
-          onClick={() => onChange(option)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-              event.preventDefault();
-              move(index, 1);
-            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-              event.preventDefault();
-              move(index, -1);
-            }
-          }}
-        >
-          {t(label)}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      label={t("settingsDlg.themeMode")}
+      testId="theme-options"
+      value={value}
+      onChange={onChange}
+      options={THEME_OPTIONS.map(([option, label]) => ({
+        value: option,
+        label: t(label),
+        testId: `theme-option-${option}`,
+      }))}
+    />
   );
 }
 
@@ -89,47 +62,18 @@ function LocaleRadioGroup({
   value: LocalePreference;
   onChange: (value: LocalePreference) => void;
 }) {
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const move = (from: number, step: number) => {
-    const next = (from + step + LOCALE_OPTIONS.length) % LOCALE_OPTIONS.length;
-    onChange(LOCALE_OPTIONS[next][0]);
-    refs.current[next]?.focus();
-  };
   return (
-    <div
-      className="segmented"
-      role="radiogroup"
-      aria-label={t("app.settings.locale")}
-      data-testid="locale-options"
-    >
-      {LOCALE_OPTIONS.map(([option, key], index) => (
-        <button
-          key={option}
-          ref={(el) => {
-            refs.current[index] = el;
-          }}
-          type="button"
-          role="radio"
-          className="segmented-option"
-          aria-checked={value === option}
-          tabIndex={value === option ? 0 : -1}
-          data-testid={`locale-option-${option}`}
-          aria-label={`${t("app.settings.locale")}${t("common.fieldSep")}${t(key)}`}
-          onClick={() => onChange(option)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-              event.preventDefault();
-              move(index, 1);
-            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-              event.preventDefault();
-              move(index, -1);
-            }
-          }}
-        >
-          {t(key)}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      label={t("app.settings.locale")}
+      testId="locale-options"
+      value={value}
+      onChange={onChange}
+      options={LOCALE_OPTIONS.map(([option, label]) => ({
+        value: option,
+        label: t(label),
+        testId: `locale-option-${option}`,
+      }))}
+    />
   );
 }
 
@@ -158,7 +102,7 @@ function Row({
 }
 export function SettingsDialog() {
   const { state, dispatch } = useApp(),
-    p = state.popup;
+    p = state.popup.type === "settings" ? state.popup : { type: "settings" as const, tab: "backend" };
   const serverSha = buildSha256(state.capabilities?.build?.sha256);
   const webSha = frontendSha256();
   const buildLabel = referenceLabels("digest", [serverSha, webSha]);
@@ -251,9 +195,11 @@ export function SettingsDialog() {
             );
       target?.focus();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const emit = (type: string, value?: unknown) => {
+  const emit = (
+    type: import("../../client/types").AppAction["type"] | "SetSettingsApiUrl" | "SaveSettingsApiBase",
+    value?: unknown,
+  ) => {
     if (type === "SetSettingsApiUrl") {
       setApiUrlInput(String(value));
       setStatusMessage("");
@@ -270,11 +216,13 @@ export function SettingsDialog() {
       }
       return;
     }
-    return dispatch({ type, value });
+    return dispatch(
+      (value === undefined
+        ? { type }
+        : { type, value }) as import("../../client/types").AppAction,
+    );
   };
   const tabs = [
-    ["providers", t("ownerSettings.providers"), t("ownerSettings.providers")],
-    ["defaults", t("ownerSettings.defaults"), t("ownerSettings.defaults")],
     ["session-config", t("ownerSettings.session"), t("ownerSettings.session")],
     [
       "backend",
@@ -284,7 +232,7 @@ export function SettingsDialog() {
     [
       "client-tools",
       t("clientTools.title"),
-      t("settingsDlg.tab.clientToolsTitle"),
+      t("clientTools.title"),
     ],
     [
       "appearance",
@@ -316,26 +264,7 @@ export function SettingsDialog() {
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      {tab === "providers" ? (
-        <>
-          <rect x="2" y="3" width="20" height="7" rx="2" />
-          <rect x="2" y="14" width="20" height="7" rx="2" />
-          <line x1="6" y1="6.5" x2="6.01" y2="6.5" />
-          <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
-        </>
-      ) : tab === "defaults" ? (
-        <>
-          <line x1="4" y1="21" x2="4" y2="14" />
-          <line x1="4" y1="10" x2="4" y2="3" />
-          <line x1="12" y1="21" x2="12" y2="12" />
-          <line x1="12" y1="8" x2="12" y2="3" />
-          <line x1="20" y1="21" x2="20" y2="16" />
-          <line x1="20" y1="12" x2="20" y2="3" />
-          <line x1="1" y1="14" x2="7" y2="14" />
-          <line x1="9" y1="8" x2="15" y2="8" />
-          <line x1="17" y1="16" x2="23" y2="16" />
-        </>
-      ) : tab === "session-config" ? (
+      {tab === "session-config" ? (
         <>
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </>
@@ -384,8 +313,8 @@ export function SettingsDialog() {
         <aside className="settings-nav">
           <div className="settings-nav-title">{t("settingsDlg.title")}</div>
           {[
-            [0, 6, t("settingsDlg.group.system")],
-            [6, 9, t("settingsDlg.group.data")],
+            [0, 4, t("settingsDlg.group.system")],
+            [4, 7, t("settingsDlg.group.data")],
           ].map(([start, end, title]) => (
             <div className="settings-nav-group" key={String(title)}>
               <div className="settings-nav-group-label">{title}</div>
@@ -406,7 +335,7 @@ export function SettingsDialog() {
         <section className="settings-content-wrapper">
           <div className="settings-header">
             <h3 className="settings-tab-heading">
-              {tabs.find((t) => t[0] === p.tab)?.[2]}
+              {tabs.find((t) => t[0] === p.tab)?.[2] ?? t("console.movedSettingsTitle")}
             </h3>
             <button
               className="settings-close-btn"
@@ -419,13 +348,29 @@ export function SettingsDialog() {
           </div>
           <div className="settings-body" ref={body}>
             <div className="settings-tab-pane">
-              {p.tab === "providers" && (
-                <ProvidersSettings key={networkOwner} />
-              )}
-              {p.tab === "defaults" && (
-                <>
-                  <OwnerSettings key={networkOwner} />
-                </>
+              {(p.tab === "providers" || p.tab === "defaults") && (
+                <div className="settings-card">
+                  <div className="settings-card-title">
+                    {t("console.movedSettingsTitle")}
+                  </div>
+                  <p className="settings-description">
+                    {t("console.movedSettingsBody")}
+                  </p>
+                  <div className="settings-actions-row">
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={() =>
+                        void dispatch({
+                          type: "OpenDashboard",
+                          value: p.tab === "providers" ? "settings/providers" : "settings/defaults",
+                        })
+                      }
+                    >
+                      {t("console.openConsoleSettings")}
+                    </button>
+                  </div>
+                </div>
               )}
               {p.tab === "session-config" &&
                 (state.sessionId ? (
@@ -502,6 +447,7 @@ export function SettingsDialog() {
                       </button>
                     </div>
                   </div>
+                  <WispSettings />
                   <div className="settings-card">
                     <div className="settings-card-title">
                       {t("browserHost.networkTitle")}

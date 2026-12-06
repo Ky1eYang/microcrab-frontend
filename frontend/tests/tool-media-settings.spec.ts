@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import {
-  DEFAULT_TOOL_IMAGE_BYTES,
   LIMIT_FIELDS,
   normalizeSettingsSnapshot,
   validateSettingsOverrides,
@@ -10,35 +9,42 @@ import { applySnapshot, createTranscript } from "../src/client/projector";
 import { nativeBackend, nativeSnapshot } from "./native-fixture";
 import type { NativeMessage } from "../src/client/types";
 
-function settings(imageBytes?: number, constraint?: number) {
+const retiredLimits = {
+  max_tool_calls_per_round: 16,
+  max_context_bytes: 64 * 1024 * 1024,
+  max_tool_output_bytes: 64 * 1024,
+  max_tool_image_bytes: 512 * 1024,
+};
+
+function settings(legacy = false, outputBufferBytes?: number) {
   const limits = Object.fromEntries(
-    LIMIT_FIELDS.filter((field) => field !== "max_tool_image_bytes").map(
-      (field) => [field, 1048576],
-    ),
+    LIMIT_FIELDS.map((field) => [field, 1048576]),
   );
   const effective = {
     limits: {
       ...limits,
-      ...(imageBytes === undefined ? {} : { max_tool_image_bytes: imageBytes }),
+      ...(legacy ? retiredLimits : {}),
+      output_buffer_bytes: outputBufferBytes ?? 1048576,
     },
   };
   return {
     revision: 1,
-    overrides:
-      imageBytes === undefined
-        ? {}
-        : { limits: { max_tool_image_bytes: imageBytes } },
-    effective,
-    desired_effective: structuredClone(effective),
-    constraints: {
+    overrides: {
       limits: {
-        ...limits,
-        ...(constraint === undefined
+        ...(legacy ? retiredLimits : {}),
+        ...(outputBufferBytes === undefined
           ? {}
-          : { max_tool_image_bytes: constraint }),
+          : { output_buffer_bytes: outputBufferBytes }),
       },
     },
-    sources: {},
+    effective,
+    desired_effective: structuredClone(effective),
+    constraints: { limits: { ...limits, ...(legacy ? retiredLimits : {}) } },
+    sources: legacy
+      ? Object.fromEntries(
+          Object.keys(retiredLimits).map((key) => [`limits.${key}`, "admin"]),
+        )
+      : {},
     applied_revision: 1,
     application: "defaults_saved",
     reason: null,
@@ -81,32 +87,38 @@ function toolMessages(sessionId = "s1"): NativeMessage[] {
   ];
 }
 
-test("image limit accepts nondefault values and normalizes only omitted legacy resolved views", () => {
-  const legacy = settings();
+test("owner settings responses drop only known retired limits from a fresh copy", () => {
+  const current = settings(false, 256 * 1024);
+  const legacy = settings(true, 256 * 1024);
   const before = JSON.stringify(legacy);
-  expect(() => validateSettingsSnapshot(legacy)).not.toThrow();
-  const view = normalizeSettingsSnapshot(legacy);
-  expect(view.effective.limits.max_tool_image_bytes).toBe(
-    DEFAULT_TOOL_IMAGE_BYTES,
-  );
-  expect(view.desired_effective.limits.max_tool_image_bytes).toBe(
-    DEFAULT_TOOL_IMAGE_BYTES,
-  );
-  expect(view.constraints.limits.max_tool_image_bytes).toBe(
-    DEFAULT_TOOL_IMAGE_BYTES,
-  );
-  expect(view.overrides).toEqual({});
+  expect(() => validateSettingsSnapshot(current)).not.toThrow();
+  expect(normalizeSettingsSnapshot(current)).toEqual(current);
+  expect(normalizeSettingsSnapshot(legacy)).toEqual(current);
   expect(JSON.stringify(legacy)).toBe(before);
-  const custom = normalizeSettingsSnapshot(settings(512 * 1024, 768 * 1024));
-  expect(custom.effective.limits.max_tool_image_bytes).toBe(512 * 1024);
-  expect(custom.constraints.limits.max_tool_image_bytes).toBe(768 * 1024);
+  for (const field of Object.keys(retiredLimits))
+    expect(() => validateSettingsOverrides({ limits: { [field]: 1 } })).toThrow(
+      `settings.limits.${field}: unknown field`,
+    );
+
+  const typo = { max_tool_image_byte: 1 };
+  for (const section of [
+    "overrides",
+    "effective",
+    "desired_effective",
+    "constraints",
+  ] as const) {
+    const invalid = settings(true);
+    Object.assign(invalid[section].limits, typo);
+    expect(() => normalizeSettingsSnapshot(invalid)).toThrow(
+      /max_tool_image_byte/,
+    );
+  }
   expect(() =>
-    validateSettingsOverrides({ limits: { max_tool_image_bytes: 256 * 1024 } }),
-  ).not.toThrow();
-  for (const value of [null, -1, 0, 0.5, "524288", Number.MAX_SAFE_INTEGER + 1])
-    expect(() =>
-      normalizeSettingsSnapshot(settings(value as number, 1048576)),
-    ).toThrow(/max_tool_image_bytes/);
+    normalizeSettingsSnapshot({
+      ...legacy,
+      sources: { ...legacy.sources, "limits.max_tool_image_byte": "admin" },
+    }),
+  ).toThrow(/max_tool_image_byte/);
 });
 
 test("tool images survive native call-result merging with exact original canonical part index", () => {
@@ -116,11 +128,11 @@ test("tool images survive native call-result merging with exact original canonic
     "http://localhost/",
   );
   expect(transcript.blocks).toHaveLength(1);
-  expect(transcript.blocks[0].tool.input).toEqual({ path: "image.png" });
-  expect(transcript.blocks[0].payload.text).toBe(
+  expect(transcript.blocks[0]!.tool?.input).toEqual({ path: "image.png" });
+  expect(transcript.blocks[0]!.payload.text).toBe(
     '{"caption":"Tool image output"}',
   );
-  expect(transcript.blocks[0].payload.attachments).toMatchObject([
+  expect(transcript.blocks[0]!.payload.attachments).toMatchObject([
     {
       partId: "image-1",
       url: "http://localhost/api/v1/sessions/s1/images/tool-result-message/1",
@@ -136,7 +148,7 @@ test("tool images survive native call-result merging with exact original canonic
     createTranscript(),
     "http://localhost/",
   );
-  expect(child.blocks[0].payload.attachments[0].url).toBe(
+  expect(child.blocks[0]!.payload.attachments![0]!.url).toBe(
     "http://localhost/api/v1/sessions/child/images/tool-result-message/1",
   );
 });
@@ -251,53 +263,38 @@ test("child tool images retain the existing exact child resource path under read
 });
 
 for (const legacy of [false, true]) {
-  test(`${legacy ? "legacy omitted" : "nondefault"} image limit displays and saves independently of tool text limit`, async ({
+  test(`${legacy ? "legacy" : "current"} settings hide retired limit controls and save the output buffer`, async ({
     page,
   }) => {
     await nativeBackend(page);
-    let snapshot = settings(
-      legacy ? undefined : 512 * 1024,
-      legacy ? undefined : 768 * 1024,
-    );
-    const puts: any[] = [];
+    let snapshot = settings(legacy);
+    const puts: Array<{
+      overrides: { limits: { output_buffer_bytes: number } };
+    }> = [];
     await page.route("**/api/v1/settings", (route) => {
       if (route.request().method() === "PUT") {
-        puts.push(route.request().postDataJSON());
-        snapshot = {
-          ...settings(
-            puts.at(-1).overrides.limits.max_tool_image_bytes,
-            legacy ? undefined : 768 * 1024,
-          ),
-          overrides: puts.at(-1).overrides,
-        };
+        const request = route.request().postDataJSON();
+        puts.push(request);
+        snapshot = settings(
+          legacy,
+          request.overrides.limits.output_buffer_bytes,
+        );
       }
       return route.fulfill({ json: snapshot });
     });
     await page.goto("/#session/s1");
-    await page.getByRole("button", { name: "Test User", exact: true }).click();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page
-      .getByRole("button", { name: "会话默认设置", exact: true })
-      .click();
-    const input = page.getByTestId("limit-max_tool_image_bytes");
-    await expect(input).toHaveAttribute(
-      "placeholder",
-      String(legacy ? 1048576 : 524288),
-    );
-    await expect(input).toHaveAttribute(
-      "max",
-      String(legacy ? 1048576 : 786432),
-    );
-    await expect(
-      page.getByTestId("limit-max_tool_output_bytes"),
-    ).toHaveAttribute("placeholder", "1048576");
+    await page.locator('.shell [data-testid="nav-dashboard"]').first().click();
+    await page.getByTestId("dashboard-nav-settings").click();
+    await page.getByTestId("console-settings-tab-defaults").click();
+    const input = page.getByTestId("limit-output_buffer_bytes");
+    await expect(input).toHaveAttribute("placeholder", "1048576");
+    await expect(input).toHaveAttribute("max", "1048576");
+    for (const field of Object.keys(retiredLimits))
+      await expect(page.getByTestId(`limit-${field}`)).toHaveCount(0);
     await input.fill("262144");
     await page.getByTestId("settings-save").click();
     await expect.poll(() => puts.length).toBe(1);
-    expect(puts[0].overrides.limits.max_tool_image_bytes).toBe(262144);
-    expect(puts[0].overrides.limits).not.toHaveProperty(
-      "max_tool_output_bytes",
-    );
+    expect(puts[0].overrides.limits).toEqual({ output_buffer_bytes: 262144 });
     await expect(input).toHaveValue("262144");
   });
 }

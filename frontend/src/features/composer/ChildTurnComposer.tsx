@@ -27,7 +27,8 @@ export function ChildTurnComposer(props: {
   const auth = state.authSession;
   const api = store.api;
   const owner = auth?.principal?.owner ?? "";
-  const parentId = state.popup.parentId ?? "";
+  const popup = state.popup.type === "subagentDetail" ? state.popup : null;
+  const parentId = popup?.parentId ?? "";
   const lifecycle = useRef({ auth, api, generation: 0 });
   if (lifecycle.current.auth !== auth || lifecycle.current.api !== api)
     lifecycle.current = {
@@ -59,7 +60,7 @@ export function ChildTurnComposer(props: {
       scope={scope}
       retained={retained}
       owner={owner}
-      fresh={!state.popup.error && !state.popup.loading}
+      fresh={!popup?.error && !popup?.loading}
       connected={
         state.connection === "ws" &&
         auth?.authenticated === true &&

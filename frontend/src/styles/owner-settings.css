@@ -44,6 +44,8 @@
 
 /* Unified Settings Section Cards */
 .settings-section-card {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;

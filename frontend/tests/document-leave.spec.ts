@@ -33,9 +33,17 @@ test("only destructive user intents consult their exact document surfaces", () =
     ),
   ).toContain("session-plugin-panel");
   expect(
-    documentLeaveSelector({ type: "HistoryReset" }, state),
+    documentLeaveSelector(
+      { type: "HistoryReset" } as unknown as import("../src/client/types").AppAction,
+      state,
+    ),
   ).toBeUndefined();
-  expect(documentLeaveSelector({ type: "RequireAuth" }, state)).toBeUndefined();
+  expect(
+    documentLeaveSelector(
+      { type: "RequireAuth" } as unknown as import("../src/client/types").AppAction,
+      state,
+    ),
+  ).toBeUndefined();
 });
 
 function root(scope = ".test-surface") {

@@ -129,12 +129,12 @@ test("participant Secret input is uncontrolled, cleared before settlement and ne
   );
   await code.fill("SYNTHETIC_CODE");
   await input.fill("PRIVATE_BROWSER_SENTINEL");
-  await input.evaluate((node) => node.setSelectionRange(1, 5, "backward"));
+  await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(1, 5, "backward"));
   await reveal.click();
   await expect(input).toHaveAttribute("type", "text");
   await expect(input).toBeFocused();
   expect(
-    await input.evaluate((node) => [
+    await input.evaluate((node: HTMLInputElement) => [
       node.selectionStart,
       node.selectionEnd,
       node.selectionDirection,
@@ -172,7 +172,7 @@ test("participant Secret input is uncontrolled, cleared before settlement and ne
   ).toBe(false);
   await input.press("Enter");
   await expect
-    .poll(() => input.evaluate((node) => node.value === ""))
+    .poll(() => input.evaluate((node: HTMLInputElement) => node.value === ""))
     .toBe(true);
   await expect(input).toBeDisabled();
   await expect(input).toHaveAttribute("type", "password");
@@ -247,7 +247,7 @@ test("participant Secret decline sends sanitized result without a secret sideban
   expect(
     await originalInput?.evaluate(
       (node) =>
-        !node.isConnected && node.value === "" && node.type === "password",
+        !node.isConnected && (node as HTMLInputElement).value === "" && (node as HTMLInputElement).type === "password",
     ),
   ).toBe(true);
 });
@@ -277,7 +277,7 @@ test.describe("touch Secret visibility", () => {
       .tap();
     await expect(input).toHaveAttribute("type", "password");
     expect(
-      await input.evaluate((node) => node.value === "SYNTHETIC_TOUCH"),
+      await input.evaluate((node: HTMLInputElement) => node.value === "SYNTHETIC_TOUCH"),
     ).toBe(true);
     await reveal.tap();
     await expect(input).toHaveAttribute("type", "text");
@@ -288,7 +288,7 @@ test.describe("touch Secret visibility", () => {
     expect(
       await originalInput?.evaluate(
         (node) =>
-          !node.isConnected && node.value === "" && node.type === "password",
+          !node.isConnected && (node as HTMLInputElement).value === "" && (node as HTMLInputElement).type === "password",
       ),
     ).toBe(true);
     backend.event("client_tool.requested", {
@@ -296,7 +296,7 @@ test.describe("touch Secret visibility", () => {
     });
     await expect(input).toHaveAttribute("type", "password");
     await expect
-      .poll(() => input.evaluate((node) => node.value === ""))
+      .poll(() => input.evaluate((node: HTMLInputElement) => node.value === ""))
       .toBe(true);
     expect(
       backend.commands.some(
@@ -377,7 +377,7 @@ test("a mounted Secret field remasks and clears on scope, request, and eligibili
     await expect(input).toHaveAttribute("type", "password");
     expect(
       await originalInput?.evaluate(
-        (node) => node.isConnected && node.value === "",
+        (node) => node.isConnected && (node as HTMLInputElement).value === "",
       ),
     ).toBe(true);
     if (boundary === "disabled" || boundary === "awaitingConfirmation") {

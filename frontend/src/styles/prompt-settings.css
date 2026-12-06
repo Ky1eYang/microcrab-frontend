@@ -1,5 +1,6 @@
 .prompt-setting {
   min-width: 0;
+  max-width: 100%;
   padding-block: 12px;
   border-top: 1px solid var(--border);
 }
@@ -9,15 +10,18 @@
 }
 .prompt-setting .settings-input {
   width: 100%;
-  max-width: 360px;
+  min-width: 0;
+  max-width: min(360px, 100%);
 }
 .prompt-editor {
   min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
 }
 .prompt-editor .cm-editor {
+  max-width: 100%;
   background: var(--bg);
   color: var(--text);
   font-size: var(--fs-sm);

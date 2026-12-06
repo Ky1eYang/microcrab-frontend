@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t, type ResolvedLocale } from "../../i18n";
 import { Icon } from "../shared";
 import { scanJson } from "./json-lexemes";
@@ -14,6 +14,7 @@ type Path = readonly (string | number)[];
 type DisplayString = (path: Path, text: string) => string;
 const RANGE = 100;
 const MAX_TREE_DEPTH = 8;
+export const MAX_OPEN_DESCENDANTS = 8;
 const PREVIEW_POINTS = 300;
 const CHUNK_POINTS = 1200;
 const punctuation = (text: string) => (
@@ -36,30 +37,121 @@ type Props = {
   locale?: ResolvedLocale;
   open: number[];
   toggle: (id: number) => void;
+  expandAll?: (ids: number[]) => void;
+  isCurrent: () => boolean;
 };
 
-export function ObjectInspector(props: Props) {
-  const { document, exactDocument, matchProjectedNodes } = props;
+function hasChildren(node: JsonNode) {
+  return (node.kind === "array" || node.kind === "object") && node.count > 0;
+}
+
+function childRange(node: JsonNode, page: number) {
+  const from = page * RANGE;
+  return [from, Math.min(from + RANGE, node.count)] as const;
+}
+
+async function expandBranches(
+  document: JsonDocument,
+  pages: ReadonlyMap<number, number>,
+  open: readonly number[],
+  signal: AbortSignal,
+) {
+  const next = [{ node: document.root, depth: 0 }];
+  const ids: number[] = [];
+  let limited = false;
+  while (next.length && ids.length < MAX_OPEN_DESCENDANTS + 1) {
+    // Keep existing visible branches and their current pages when the budget fills.
+    const existing = next.findIndex(({ node }) => open.includes(node.start));
+    const [{ node, depth }] = next.splice(Math.max(existing, 0), 1);
+    ids.push(node.start);
+    const [from, to] = childRange(node, pages.get(node.start) ?? 0);
+    limited ||= from > 0 || to < node.count;
+    const children = await readChildren(document, node, from, to, signal);
+    for (const child of children) {
+      if (!hasChildren(child)) continue;
+      if (depth + 1 >= MAX_TREE_DEPTH) limited = true;
+      else next.push({ node: child, depth: depth + 1 });
+    }
+  }
+  return { ids, limited: limited || next.length > 0 };
+}
+
+export function ObjectInspector({ expandAll, isCurrent, ...props }: Props) {
+  const { document, exactDocument, matchProjectedNodes, locale } = props;
+  const [status, setStatus] = useState<"expandingAll" | "expandAllLimited" | "expandAllFailed">();
+  const operation = useRef<AbortController | undefined>(undefined);
+  const pages = useRef(new Map<number, number>());
+  useLayoutEffect(() => () => operation.current?.abort(), []);
+
+  function cancelExpansion() {
+    operation.current?.abort();
+    operation.current = undefined;
+    setStatus(undefined);
+  }
+
+  async function expand() {
+    if (!expandAll || operation.current || !isCurrent()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    operation.current = controller;
+    setStatus("expandingAll");
+    try {
+      const { ids, limited } = await expandBranches(document, pages.current, props.open, signal);
+      if (signal.aborted || !isCurrent()) return;
+      expandAll(ids);
+      setStatus(limited ? "expandAllLimited" : undefined);
+    } catch {
+      if (!signal.aborted && isCurrent()) setStatus("expandAllFailed");
+    } finally {
+      if (operation.current === controller) operation.current = undefined;
+    }
+  }
+
   return (
-    <ul
-      role="list"
-      className="json-inspector"
-      data-testid="object-inspector"
-      translate="no"
-    >
-      <NodeRow
-        {...props}
-        node={document.root}
-        exact={exactDocument?.root}
-        scopedExact={exactDocument === document || !!matchProjectedNodes}
-        path={[]}
-        depth={0}
-      />
-    </ul>
+    <>
+      {expandAll && hasChildren(document.root) && (
+        <div className="json-expansion">
+          <button
+            type="button"
+            className="json-control json-expand-all"
+            aria-disabled={status === "expandingAll" || undefined}
+            onClick={() => void expand()}
+          >
+            {t("objectInspector.expandAll", undefined, locale)}
+          </button>
+          <span role="status">
+            {status && t(`objectInspector.${status}`, undefined, locale)}
+          </span>
+        </div>
+      )}
+      <ul
+        role="list"
+        className="json-inspector"
+        data-testid="object-inspector"
+        translate="no"
+      >
+        <NodeRow
+          {...props}
+          pages={pages.current}
+          onPageChange={cancelExpansion}
+          toggle={(id) => {
+            cancelExpansion();
+            props.toggle(id);
+          }}
+          node={document.root}
+          exact={exactDocument?.root}
+          scopedExact={exactDocument === document || !!matchProjectedNodes}
+          path={[]}
+          depth={0}
+        />
+      </ul>
+    </>
   );
 }
 
-type RowProps = Props & {
+type RowProps = Omit<Props, "expandAll" | "isCurrent"> & {
+  pages: Map<number, number>;
+  onPageChange: () => void;
   node: JsonNode;
   exact?: JsonNode;
   scopedExact: boolean;
@@ -240,9 +332,17 @@ function Branch(props: RowProps) {
     open,
     locale,
   } = props;
+  const { pages, onPageChange } = props;
   const [page, setPage] = useState(0);
-  const from = page * RANGE;
-  const to = Math.min(from + RANGE, node.count);
+  const [from, to] = childRange(node, page);
+  useLayoutEffect(() => () => {
+    pages.delete(node.start);
+  }, [pages, node.start]);
+  function changePage(next: number) {
+    onPageChange();
+    pages.set(node.start, next);
+    setPage(next);
+  }
   const [result, setResult] = useState<{
     page: number;
     rows: JsonNode[];
@@ -292,7 +392,7 @@ function Branch(props: RowProps) {
             type="button"
             className="json-control"
             disabled={page === 0}
-            onClick={() => setPage(page - 1)}
+            onClick={() => changePage(page - 1)}
           >
             {t("objectInspector.previous", undefined, locale)}
           </button>
@@ -311,7 +411,7 @@ function Branch(props: RowProps) {
             type="button"
             className="json-control"
             disabled={to === node.count}
-            onClick={() => setPage(page + 1)}
+            onClick={() => changePage(page + 1)}
           >
             {t("objectInspector.next", undefined, locale)}
           </button>

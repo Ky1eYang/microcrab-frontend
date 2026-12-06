@@ -47,6 +47,10 @@ export interface PluginContext {
   /** Host mount revision; changes on hide/remount and history replacement. */
   surface_generation?: number;
   history_generation?: number;
+  /** SHA-256 of each length-prefixed identity tuple in current retained history. */
+  settled_blocks?: string[];
+  owned_block_variants?: string[];
+  owned_block_slots?: string[];
   /** Observational host samples; never execution/deadline authority. */
   host_time_ms?: number;
   /** Host-owned HTTP budget captured for this invocation; never guest-selected. */

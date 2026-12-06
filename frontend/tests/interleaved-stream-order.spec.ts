@@ -199,7 +199,7 @@ test("accepted tool binding repairs partial arguments without inventing missing 
   emit(transcript, binding(2, ["tool-node"], accepted));
   const tool = graphRows(transcript)[0];
   expect(tool.id).toBe("tool-node");
-  expect(tool.tool.input).toEqual({ path: "accepted" });
+  expect(tool.tool?.input).toEqual({ path: "accepted" });
   expect(tool.validated).toBe(true);
   expect(tool.stream).toBe("complete");
 });
@@ -240,7 +240,7 @@ test("canonical graph image resources retain their authenticated origin and exac
     ],
   });
   emit(transcript, canonical(1, "image-node", null, user));
-  expect(graphRows(transcript)[0].payload.attachments[0].url).toBe(
+  expect(graphRows(transcript)[0].payload.attachments![0].url).toBe(
     "http://127.0.0.1:4096/api/v1/sessions/s1/images/image-user/0",
   );
 });
@@ -441,7 +441,7 @@ test("tool results enrich the exact selected graph invocation after provider com
   ].forEach((record) => emit(transcript, record));
   const card = graphRows(transcript).find((block) => block.id === "tool-node")!;
   expect(card.payload.text).toBe("done");
-  expect(card.tool.status).toBe("completed");
+  expect(card.tool?.status).toBe("completed");
   expect(graphRows(transcript).map((block) => block.id)).toEqual([
     "thought",
     "tool-node",

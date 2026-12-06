@@ -558,6 +558,74 @@ test("inbox admission enforces auth, Host, child, pending, image and wire-size l
   expect(result.after).toEqual({ text: "", images: 0 });
 });
 
+test("negotiated frames admit large composer input and keep attachments and receipts scoped", async ({ page }) => {
+  const backend = await nativeBackend(page);
+  await page.goto("/");
+  const result = await page.evaluate(async ({ snapshot, image }) => {
+    const { AppStore } = await import("/src/state/store.ts");
+    const text = "Exact wide draft 中😀\n".repeat(300);
+    const calls: { method: string; operation: string; activation: unknown; exact: boolean; attachment: unknown }[] = [];
+    const outcomes: { action: string; pasted: number; progress: string; preservedImages: number }[] = [];
+    for (const action of ["Submit", "QueueInput", "SteerInput"] as const) {
+      const store: any = new AppStore();
+      store.update({
+        sessionId: "s1",
+        connection: "ws",
+        authSession: { authenticated: true },
+        capabilities: {
+          methods: ["turn.queue", "turn.steer"],
+          features: { image_data: true },
+          limits: { command_bytes: 64, max_frame_bytes: 1024 },
+        },
+        hostConnection: { projectId: "project-1", state: "ready", catalogReady: true },
+      });
+      store.snapshot(snapshot);
+      store.update({ composer: text });
+      await store.dispatch({
+        type: "PasteComposerImages",
+        files: [new File([Uint8Array.from(image.data)], "draft.png", { type: "image/png" })],
+      });
+      const pasted = store.state.composerImages.length;
+      store.api.request = async (method: string, params: any, session: string) => {
+        calls.push({
+          method,
+          operation: params.operation_id,
+          activation: params.activate_if_idle ?? null,
+          exact: params.input.parts[0].text === text,
+          attachment: params.input.parts[1]?.source,
+        });
+        return {
+          id: params.operation_id,
+          session_id: session,
+          method,
+          status: action === "SteerInput" ? "failed" : "completed",
+        };
+      };
+      await store.dispatch({ type: action });
+      outcomes.push({
+        action,
+        pasted,
+        progress: store.state.composer === text ? "preserved" : store.state.composer,
+        preservedImages: store.state.composerImages.length,
+      });
+      store.stop();
+    }
+    return { calls, outcomes };
+  }, { snapshot: nativeSnapshot, image });
+  expect(result.calls).toEqual([
+    { method: "turn.queue", operation: expect.any(String), activation: true, exact: true, attachment: { type: "attachment", attachment_id: "attachment-1" } },
+    { method: "turn.queue", operation: expect.any(String), activation: null, exact: true, attachment: { type: "attachment", attachment_id: "attachment-2" } },
+    { method: "turn.steer", operation: expect.any(String), activation: null, exact: true, attachment: { type: "attachment", attachment_id: "attachment-3" } },
+  ]);
+  expect(new Set(result.calls.map((call) => call.operation)).size).toBe(3);
+  expect(result.outcomes).toEqual([
+    { action: "Submit", pasted: 1, progress: "", preservedImages: 0 },
+    { action: "QueueInput", pasted: 1, progress: "", preservedImages: 0 },
+    { action: "SteerInput", pasted: 1, progress: "preserved", preservedImages: 1 },
+  ]);
+  expect(backend.requests.filter(({ path }) => path.endsWith("/s1/attachments"))).toHaveLength(3);
+});
+
 for (const mode of ["queue", "steer"] as const) {
   test(`busy composer keyboard ${mode} admits image-only input with exact source bytes`, async ({
     page,
@@ -762,14 +830,14 @@ test("autonomous turn.inbox failure keeps its durable chronology and retry readi
     return { before, after };
   }, nativeSnapshot);
   const errors = result.before.blocks.filter(
-    (block) => block.stream === "error",
+    (block: any) => block.stream === "error",
   );
   expect(errors).toHaveLength(1);
   expect(errors[0]).toMatchObject({
     operation: "autonomous-failure",
     text: expect.stringContaining("turn.inbox failure"),
   });
-  const order = result.before.blocks.map((block) => block.message);
+  const order = result.before.blocks.map((block: any) => block.message);
   expect(order.indexOf("m2")).toBeLessThan(
     order.indexOf("error-autonomous-failure"),
   );

@@ -266,7 +266,7 @@ test("real fetch streams authorized frames through CORS, omits login cookies, an
         resources,
       );
       const history: any[] = [];
-      const f = ((window as any).networkFixture = {
+      const f: any = ((window as any).networkFixture = {
         history,
         resource: "events",
         network,

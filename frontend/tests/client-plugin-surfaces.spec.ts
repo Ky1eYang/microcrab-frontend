@@ -31,9 +31,7 @@ ${await response.text()}`,
   await fixture.getByLabel("在当前会话启用").click();
   await expect(fixture.getByLabel("在当前会话启用")).toBeChecked();
   await expect(fixture).toHaveAttribute("data-status", "ready");
-  await page.evaluate(() =>
-    (window as any).surfaceStore.dispatch({ type: "ClosePluginPage" }),
-  );
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   await connectHostUI(page);
   await expect(
     page.getByTestId("session-plugin-tab").filter({ hasText: "State Viewer" }),
@@ -150,7 +148,6 @@ test("checked State API uses authenticated paths, forwards abort and observes un
   );
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    // @ts-expect-error Browser source import is resolved by the existing test server.
     const { ApiClient } = await import("/src/client/api.ts");
     const api = new ApiClient(location.origin);
     const payload = {
@@ -187,7 +184,7 @@ test("checked State API uses authenticated paths, forwards abort and observes un
     return { unknown, observation, aborted, payload };
   });
   expect(result.unknown).toBe(true);
-  expect(result.observation.status).toBe("unknown");
+  expect((result.observation as { status?: string }).status).toBe("unknown");
   expect(result.aborted).toBe(true);
   expect(writes).toEqual([result.payload]);
   expect(observations).toBe(1);
@@ -199,14 +196,12 @@ test("State broker rejects cross-Session and spoofed fields and fences history c
   await nativeBackend(page);
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    // @ts-expect-error Browser source import is resolved by the existing test server.
     const { ClientPlugins } = await import("/src/state/client-plugins.ts");
-    // @ts-expect-error Browser source import is resolved by the existing test server.
     const { CommandError } = await import("/src/client/errors.ts");
-    let release: (value: unknown) => void = () => {};
+    let release: (value: any) => void = () => {};
     const requests: any[] = [];
     let behavior = "wait";
-    const bridge: any = new ClientPlugins(() => ({
+    const bridge: any = new ClientPlugins((() => ({
       request: (...args: any[]) => {
         requests.push(args);
         if (behavior === "reject")
@@ -223,11 +218,11 @@ test("State broker rejects cross-Session and spoofed fields and fences history c
           return Promise.reject(
             new CommandError("disconnected", "Receipt lost", true, true),
           );
-        return new Promise((resolve) => {
+        return new Promise<any>((resolve) => {
           release = resolve;
         });
       },
-    }));
+    })) as any);
     bridge.session = "s1";
     const controller = new AbortController();
     const effect = {
@@ -334,9 +329,7 @@ ${await response.text()}`,
   await fixture.getByLabel("在当前会话启用").click();
   await expect(fixture.getByLabel("在当前会话启用")).toBeChecked();
   await expect(fixture).toHaveAttribute("data-status", "ready");
-  await page.evaluate(() =>
-    (window as any).slotStore.dispatch({ type: "ClosePluginPage" }),
-  );
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   await selectSidebarPlugin(
     page.getByTestId("client-plugin-sidebar"),
     "Component fixture",

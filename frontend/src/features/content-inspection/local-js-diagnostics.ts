@@ -6,10 +6,10 @@ export type DiagnosticNode = { text: string; entries?: DiagnosticEntry[] };
  * passed to the reader as copy evidence. As with reflection generally, callers
  * must not supply untrusted Proxy objects (which can execute traps). */
 export function describeLocalJs(value: unknown): DiagnosticNode {
-  return describe(value, []);
+  return describeNode(value, []);
 }
 
-function describe(
+function describeNode(
   value: unknown,
   ancestors: readonly object[],
 ): DiagnosticNode {
@@ -81,7 +81,7 @@ function describe(
           key: String(key),
           value: () =>
             "value" in property
-              ? describe(property.value, path)
+              ? describeNode(property.value, path)
               : { text: "[Accessor not read]" },
         },
       ];

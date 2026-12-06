@@ -12,6 +12,7 @@ test("execution refresh keeps inspected body mounted, applies observed text and 
       call_id: "c23",
       tool: "reader",
       agent: "universal",
+      mode: null,
       status: "running",
       started_at_unix_ms: 100,
       capabilities: { input: false },

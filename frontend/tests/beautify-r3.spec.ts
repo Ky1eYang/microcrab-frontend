@@ -111,15 +111,19 @@ for (const width of [1440, 390]) {
 
 const conversationGeometry = (page: Page) =>
   page.evaluate(() => {
+    const wrap = document.querySelector(".transcript-wrap")!.getBoundingClientRect();
     const list = document.querySelector(".transcript")!.getBoundingClientRect();
     const footer = document
       .querySelector(".conversation-input-outer-wrap")!
       .getBoundingClientRect();
     return {
+      wrapHeight: wrap.height,
       transcriptHeight: list.height,
       transcriptBottom: list.bottom,
+      visibleHeight: footer.top - list.top,
       footerHeight: footer.height,
       footerTop: footer.top,
+      footerBottom: footer.bottom,
     };
   });
 
@@ -129,7 +133,8 @@ test("a focused code-card copy button scrolls clear of the composer at 1440", as
   await page.setViewportSize({ width: 1440, height: 700 });
   await session(page);
   const state = await conversationGeometry(page);
-  expect(state.transcriptBottom).toBeLessThanOrEqual(state.footerTop);
+  expect(Math.abs(state.transcriptHeight - state.wrapHeight)).toBeLessThanOrEqual(1);
+  expect(state.footerBottom).toBeLessThanOrEqual(state.transcriptBottom + 1);
   const copy = page.locator(".assistant-turn .code-block-copy-btn").last();
   // Start with the card under the composer, then reach the button with Tab.
   const covered = async () => {
@@ -166,8 +171,75 @@ test("the transcript viewport yields space when the composer grows", async ({
     .poll(async () => (await conversationGeometry(page)).footerHeight)
     .toBeGreaterThan(before.footerHeight);
   const after = await conversationGeometry(page);
-  expect(after.transcriptHeight).toBeLessThan(before.transcriptHeight);
-  expect(after.transcriptBottom).toBeLessThanOrEqual(after.footerTop);
+  expect(Math.abs(after.transcriptHeight - after.wrapHeight)).toBeLessThanOrEqual(1);
+  expect(after.visibleHeight).toBeLessThan(before.visibleHeight);
+  expect(after.footerBottom).toBeLessThanOrEqual(after.transcriptBottom + 1);
+});
+
+test("sticky composer leaves the scrollbar gutter clear, stays outside aria-live, and isolates inner wheel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 700 });
+  const backend = await nativeBackend(page);
+  backend.snapshot().messages = [
+    {
+      id: "long-answer",
+      role: "assistant",
+      text: Array.from(
+        { length: 80 },
+        (_, index) => `Paragraph ${index}.`,
+      ).join("\n\n"),
+      parts: [],
+      tool_calls: [],
+    },
+  ];
+  await page.goto("/#session/s1");
+  await connectHostUI(page);
+  const transcript = page.locator("#conversation-transcript");
+  const inner = transcript.locator(".transcript-inner");
+  const footer = page.locator(".conversation-input-outer-wrap");
+  await expect(transcript).not.toHaveAttribute("aria-live", "polite");
+  await expect(inner).toHaveAttribute("aria-live", "polite");
+  await expect(transcript).toHaveAttribute("data-following", "true");
+
+  const layout = await page.evaluate(() => {
+    const wrap = document.querySelector(".transcript-wrap")!;
+    const scroller = document.querySelector("#conversation-transcript")!;
+    const sticky = document.querySelector(".conversation-input-outer-wrap")!;
+    return {
+      wrapHeight: wrap.clientHeight,
+      scrollerHeight: scroller.clientHeight,
+      scrollerClientWidth: scroller.clientWidth,
+      stickyWidth: sticky.getBoundingClientRect().width,
+    };
+  });
+  expect(layout.scrollerHeight).toBe(layout.wrapHeight);
+  expect(layout.stickyWidth).toBeLessThanOrEqual(layout.scrollerClientWidth + 1);
+
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill(
+    Array.from({ length: 24 }, (_, index) => `Draft line ${index}`).join("\n"),
+  );
+  await expect
+    .poll(() =>
+      input.evaluate((el) => el.scrollHeight > el.clientHeight),
+    )
+    .toBe(true);
+  await expect(transcript).toHaveAttribute("data-following", "true");
+  const [lastParagraph, footerBox, inputBox] = await Promise.all([
+    page.getByText("Paragraph 79.", { exact: true }).boundingBox(),
+    footer.boundingBox(),
+    input.boundingBox(),
+  ]);
+  expect(lastParagraph!.y + lastParagraph!.height).toBeLessThanOrEqual(
+    footerBox!.y,
+  );
+  await page.mouse.move(
+    inputBox!.x + inputBox!.width / 2,
+    inputBox!.y + inputBox!.height / 2,
+  );
+  await page.mouse.wheel(0, -120);
+  await expect(transcript).toHaveAttribute("data-following", "true");
 });
 
 test("former text glyphs are aria-hidden icons and names keep their text", async ({

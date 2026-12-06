@@ -4,7 +4,7 @@ import { nativeBackend } from "./native-fixture";
 const messages = [
   {
     id: "u",
-    role: "user",
+    role: "user" as const,
     text: "Work",
     parts: [],
     tool_calls: [],
@@ -12,7 +12,7 @@ const messages = [
   },
   {
     id: "a",
-    role: "assistant",
+    role: "assistant" as const,
     text: null,
     parts: [],
     tool_calls: [
@@ -23,7 +23,7 @@ const messages = [
   },
   ...["one", "two"].map((id) => ({
     id: `result-${id}`,
-    role: "tool",
+    role: "tool" as const,
     text: `${id} result`,
     parts: [],
     tool_calls: [],
@@ -33,7 +33,7 @@ const messages = [
   })),
   {
     id: "final",
-    role: "assistant",
+    role: "assistant" as const,
     text: "Done",
     parts: [],
     tool_calls: [],

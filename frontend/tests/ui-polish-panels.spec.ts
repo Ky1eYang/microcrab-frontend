@@ -7,12 +7,6 @@ async function home(page: Page) {
   await expect(page.getByTestId("composer")).toBeVisible();
 }
 
-async function session(page: Page) {
-  await nativeBackend(page);
-  await page.goto("/#session/s1");
-  await expect(page.locator("#conversation-transcript")).toBeVisible();
-}
-
 /** Minimal ready-composer mount (subset of composer-wiring-browser). */
 async function readyComposer(page: Page) {
   page.on("pageerror", (error) =>
@@ -94,6 +88,7 @@ ReactDOM.createRoot(document.getElementById('fixture')).render(React.createEleme
             config: { overrides: [], review: false, initialization: "ask" },
           },
           history: null,
+          usage: null,
           state: {},
           executions: [],
           executions_omitted: false,

@@ -1,7 +1,6 @@
-import type { SessionViewMode } from "../client/types";
 import { t } from "../i18n";
 
-export function SessionViewTabs<Mode extends SessionViewMode>({
+export function SessionViewTabs<Mode extends string>({
   modes,
   viewMode,
   onSelect,

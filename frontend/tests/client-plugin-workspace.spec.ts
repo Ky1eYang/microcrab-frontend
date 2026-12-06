@@ -86,7 +86,8 @@ for (const width of [1440, 390]) {
       path: `test-results/visual/client-plugin-workspace-sidebar-${width}.png`,
       fullPage: true,
     });
-    await sidebar.getByTestId("plugins-manage").click();
+    if (width < 1000) await page.locator(".header-right-toggle-btn").click();
+    await page.getByRole("tab", { name: "插件管理", exact: true }).click();
     const manager = page.getByTestId("client-plugins-manager");
     await expect(manager).toBeVisible();
     await expect(page).toHaveURL(/#\/session\/s1\/plugins$/);
@@ -145,7 +146,7 @@ for (const width of [1440, 390]) {
       path: `test-results/visual/client-plugin-workspace-manager-${width}.png`,
       fullPage: true,
     });
-    await manager.getByRole("button", { name: "返回", exact: true }).click();
+    await page.getByRole("tab", { name: "对话", exact: true }).click();
     await expect(manager).toHaveCount(0);
     await expect(composer).toHaveValue("preserved workspace draft");
     await expect(composer).toHaveAttribute("data-preserved-instance", "yes");

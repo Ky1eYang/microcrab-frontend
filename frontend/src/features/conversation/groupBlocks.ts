@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { FeatureBlock } from "../shared";
 import {
   childId,
@@ -107,7 +108,13 @@ export function groupBlocks(blocks: FeatureBlock[]): ConversationItem[] {
       if (paired) consumed.add(paired.id);
       const raw = b.payload.text.trim();
       const custom =
-        instruction && raw && !["Compaction", "上下文压缩"].includes(raw)
+        instruction &&
+        raw &&
+        ![
+          "Compaction",
+          t("compaction.title", undefined, "en"),
+          t("compaction.title", undefined, "zh-CN"),
+        ].includes(raw)
           ? raw.startsWith('Compaction with "') && raw.endsWith('"')
             ? raw.slice(17, -1)
             : raw

@@ -462,13 +462,14 @@ test("retired namespace imports are rejected without rewriting their supplied by
 
 async function bundledViewerIndexes(page: Page) {
   const index = await maintainedPluginBundle(page);
-  const current = index.plugins.find(
+  const found = index.plugins.find(
     (entry: { id: string }) => entry.id === "microcrab.state-viewer",
   );
   expect(
-    current,
+    found,
     "The bundled index must contain the real Viewer",
   ).toBeTruthy();
+  const current = found as import("../src/plugins/registry/types").BundledPlugin;
   const directory =
     process.env.MICROCRAB_TEST_PLUGIN_DIR ??
     resolve(
@@ -555,7 +556,7 @@ test("a known bundled predecessor upgrades the real Viewer while preserving pref
   }, previous);
   activeIndex = {
     version: 1,
-    plugins: [{ ...current, supersedes: [previous.sha256] }],
+    plugins: [{ ...current, supersedes: [previous.sha256] }] as any,
   };
   await page.reload();
   const upgraded = await page.evaluate(async (owner) => {
@@ -683,7 +684,7 @@ test("bundled repairs preserve an unlisted installed hash and never reinstall a 
   }, previous);
   activeIndex = {
     version: 1,
-    plugins: [{ ...current, supersedes: ["0".repeat(64)] }],
+    plugins: [{ ...current, supersedes: ["0".repeat(64)] }] as any,
   };
   await page.reload();
   const unlistedHash = await page.evaluate(async (owner) => {
@@ -711,7 +712,7 @@ test("bundled repairs preserve an unlisted installed hash and never reinstall a 
   expect(unlistedHash).toBe(previous.sha256);
   activeIndex = {
     version: 1,
-    plugins: [{ ...current, supersedes: [previous.sha256] }],
+    plugins: [{ ...current, supersedes: [previous.sha256] }] as any,
   };
   const reinstalled = await page.evaluate(async (owner) => {
     const path = "/src/plugins/registry.ts";

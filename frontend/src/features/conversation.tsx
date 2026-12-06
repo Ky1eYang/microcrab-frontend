@@ -1,31 +1,17 @@
-import {
-  PluginAnswerVariants,
-  useAnswerVariantActions,
-} from "./plugin-block-variants";
+import { PluginAnswerVariants } from "./plugin-block-variants";
 import { isDirectUserSource } from "../client/input-source";
 import { CitationConversationProvider } from "./citations/context";
 import { ExpandableNotice } from "./ExpandableNotice";
-import { useClientPlugins } from "../state";
-import {
-  sessionTabPlugins,
-  selectedSessionPlugin,
-} from "../plugins/session-tabs";
-import { PluginSurface, PluginBlockSlots } from "../plugins/PluginSidebar";
+import { PluginBlockSlots } from "../plugins/PluginSidebar";
 import type { ConversationRegistry } from "../client/conversation/registry";
 import {
   ConversationRegistryProvider,
   useConversationStructure,
-  useConversationBlocks,
   useIsolatedConversationRegistry,
 } from "./conversation/registry-context";
 import { ComposerNotificationDock } from "./composer/ComposerNotificationDock";
-import { CompactionCommand } from "./CompactionCommand";
-import { SubAgentDetailDialog } from "./popups/SubAgentDetailDialog";
 import {
   Fragment,
-  Suspense,
-  lazy,
-  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -37,10 +23,9 @@ import {
 import { useAppDispatch, useAppSelector, useAppStore } from "../state";
 import { computeTurns } from "../client";
 import { t } from "../i18n";
-import type { AppState, NativeHistoryView, Transcript } from "../client/types";
+import type { Transcript } from "../client/types";
 import { ComposerStack } from "./composer";
 import { WidthHandle } from "./rightRail";
-import { TrajectoryView } from "./trajectory";
 import {
   historyFoldPolicy,
   type HistoryFoldState,
@@ -54,415 +39,26 @@ import { FloatingScrollButton } from "./conversation/FloatingScrollButton";
 import { orderedCards, type CardBoundaries } from "./conversation/orderedCards";
 import { groupBlocks, type ConversationItem } from "./conversation/groupBlocks";
 import {
-  ActionBar,
   BlockView,
-  CompactionSummaryCard,
-  PermissionCard,
-  QuestionCard,
-  SubagentAccordionGroup,
-  ToolAccordionGroup,
-  answerTokenUsage,
-  retryEligible,
+  PermissionReviewPanel,
   type ToolGroupPresentation,
 } from "./views";
+import { Icon, isBusy, isSubagent, lower, type FeatureBlock } from "./shared";
+import { isActiveToolStatus, isTerminalToolStatus } from "./tool-status";
+
 import {
-  Icon,
-  isBusy,
-  isCompactInstruction,
-  lower,
-  type FeatureBlock,
-} from "./shared";
+  chunks,
+  conversationMetadata,
+  retainRenderKeys,
+  sameConversationMetadata,
+} from "./conversation/layoutHelpers";
+import { renderPiece } from "./conversation/SubscribedPiece";
+import {
+  assistantOutputOperation,
+  ConversationActionBar,
+} from "./conversation/ConversationActionBar";
+import { TurnNavigator, type NavTurn } from "./conversation/TurnNavigator";
 
-function chunks(items: ConversationItem[]) {
-  const result: { assistant: boolean; items: ConversationItem[] }[] = [];
-  for (const item of items) {
-    const assistant =
-      item.type === "tools" ||
-      item.type === "subagents" ||
-      (item.type === "single" && item.blocks[0].role === "assistant");
-    if (assistant && result.at(-1)?.assistant)
-      result[result.length - 1].items.push(item);
-    else result.push({ assistant, items: [item] });
-  }
-  return result;
-}
-function retainRenderKeys<T>(
-  entries: { item: T; ids: string[]; fallback: () => string }[],
-  cache: Map<string, string>,
-  priority: (id: string) => number,
-) {
-  // Match all destinations before updating the cache. Otherwise an earlier split
-  // can consume the parent that still owns the user's focused/selected detail.
-  const candidates = entries
-    .flatMap((entry, index) => {
-      const prior = new Map<string, { priority: number; count: number }>();
-      for (const id of entry.ids) {
-        const key = cache.get(id);
-        if (!key) continue;
-        const found = prior.get(key);
-        prior.set(key, {
-          priority: Math.max(found?.priority ?? 0, priority(id)),
-          count: (found?.count ?? 0) + 1,
-        });
-      }
-      return [...prior].map(([key, match]) => ({ index, key, ...match }));
-    })
-    .sort(
-      (left, right) =>
-        right.priority - left.priority ||
-        right.count - left.count ||
-        left.index - right.index,
-    );
-  const keys = new Map<T, string>();
-  const used = new Set<string>();
-  for (const candidate of candidates) {
-    const entry = entries[candidate.index];
-    if (keys.has(entry.item) || used.has(candidate.key)) continue;
-    keys.set(entry.item, candidate.key);
-    used.add(candidate.key);
-  }
-  for (const entry of entries) {
-    let key = keys.get(entry.item);
-    if (!key) {
-      key = entry.fallback();
-      while (used.has(key)) key += ":split";
-      keys.set(entry.item, key);
-      used.add(key);
-    }
-    for (const id of entry.ids) cache.set(id, key);
-  }
-  return keys;
-}
-function renderPiece(
-  item: ConversationItem,
-  id?: string,
-  readOnly = false,
-  tools?: ToolGroupPresentation,
-) {
-  return (
-    <SubscribedPiece item={item} id={id} readOnly={readOnly} tools={tools} />
-  );
-}
-function SubscribedPiece({
-  item,
-  id,
-  readOnly,
-  tools,
-}: {
-  item: ConversationItem;
-  id?: string;
-  readOnly: boolean;
-  tools?: ToolGroupPresentation;
-}) {
-  const grouped = item.type === "tools" || item.type === "subagents";
-  const renderBlockSlot = (
-    block: FeatureBlock,
-    placement: "before" | "after",
-  ) => (
-    <PluginBlockSlots
-      blocks={[block]}
-      readOnly={readOnly}
-      placement={placement}
-    />
-  );
-  const content =
-    item.type === "tools" ? (
-      <ToolAccordionGroup
-        tools={item.blocks}
-        {...tools}
-        renderBlockSlot={renderBlockSlot}
-      />
-    ) : item.type === "subagents" ? (
-      <SubagentAccordionGroup
-        blocks={item.blocks}
-        readOnly={readOnly}
-        renderBlockSlot={renderBlockSlot}
-      />
-    ) : item.type === "compaction" ? (
-      <SubscribedCompaction item={item} id={id} />
-    ) : item.blocks[0].kind === "question" ? (
-      <QuestionCard value={item.blocks[0].payload.question} />
-    ) : item.blocks[0].kind === "compact-command" ? (
-      <CompactionCommand />
-    ) : (
-      <BlockView block={item.blocks[0]} readOnly={readOnly} />
-    );
-  return (
-    <>
-      <PluginBlockSlots
-        blocks={item.blocks}
-        readOnly={readOnly}
-        placement="before"
-        observeOnly={grouped}
-      />
-      {content}
-      {!grouped && (
-        <PluginBlockSlots blocks={item.blocks} readOnly={readOnly} />
-      )}
-    </>
-  );
-}
-function SubscribedCompaction({
-  item,
-  id,
-}: {
-  item: ConversationItem;
-  id?: string;
-}) {
-  const members = useConversationBlocks(item.blocks);
-  const first = members[0];
-  const instruction = isCompactInstruction(first);
-  const raw = first.payload.text.trim();
-  const title =
-    instruction && raw && !["Compaction", "上下文压缩"].includes(raw)
-      ? raw.startsWith('Compaction with "') && raw.endsWith('"')
-        ? raw.slice(17, -1)
-        : raw
-      : undefined;
-  return (
-    <CompactionSummaryCard
-      id={id}
-      title={
-        title ? t("compaction.titleWith", { instruction: title }) : undefined
-      }
-      summary={instruction ? members[1]?.payload.text : first.payload.text}
-      streaming={members.some((block) => block.stream === "streaming")}
-      shadowedCount={item.shadowedCount}
-    />
-  );
-}
-
-function assistantOutputOperation(block: FeatureBlock) {
-  return block.role === "assistant"
-    ? (block.preview?.operationId ?? block.operationId)
-    : undefined;
-}
-
-function ConversationActionBar({
-  blocks: fallback,
-  historyView,
-  readOnly = false,
-  user = false,
-  retryOperationId,
-  lifecycle,
-  inboxActive,
-  hasLaterOutput,
-}: {
-  blocks: FeatureBlock[];
-  historyView?: NativeHistoryView;
-  readOnly?: boolean;
-  user?: boolean;
-  retryOperationId?: string | null;
-  lifecycle?: Transcript["turnLifecycle"];
-  inboxActive?: boolean;
-  hasLaterOutput?: (operationId: string) => boolean;
-}) {
-  const blocks = useConversationBlocks(fallback);
-  const first = blocks[0];
-  const texts = blocks.filter(
-    (block) => block.kind === "text" && block.payload.text.trim(),
-  );
-  const answer = texts.length
-    ? texts
-    : blocks.filter(
-        (block) => block.kind === "reasoning" && block.payload.text.trim(),
-      );
-  const variantActions = useAnswerVariantActions(answer);
-  const observed = useRef<{ id?: string; pending: boolean }>({ pending: false });
-  const output =
-    user || readOnly
-      ? undefined
-      : [...blocks].reverse().find(assistantOutputOperation);
-  const operationId = output && assistantOutputOperation(output);
-  const exactLifecycle =
-    lifecycle?.sessionId === output?.sessionId ? lifecycle : undefined;
-  const receipt = operationId
-    ? exactLifecycle?.operations[operationId]
-    : undefined;
-  const superseded = !!operationId && hasLaterOutput?.(operationId) === true;
-  // A model round can validate before tools run. Its foreground receipt owns
-  // settlement; a generic busy Session proves nothing about a historical row.
-  const pending =
-    !!operationId &&
-    !superseded &&
-    receipt !== "terminal" &&
-    (receipt === "active" ||
-      blocks.some(
-        (block) =>
-          assistantOutputOperation(block) === operationId &&
-          block.stream === "streaming" &&
-          (block.kind !== "tool" || block.tool?.status === "running"),
-      ) ||
-      (operationId.startsWith("inbox:") &&
-        inboxActive === true &&
-        observed.current.id === operationId &&
-        observed.current.pending));
-  useLayoutEffect(() => {
-    observed.current = { id: operationId, pending };
-  }, [operationId, pending]);
-  // Results and operation feedback are not model responses. An unmatched tool
-  // execution card likewise has no response authority, even if it has a clock.
-  const response = user
-    ? undefined
-    : [...blocks].reverse().find(
-        (block) => block.role === "assistant" && block.responseAdmission != null,
-      );
-  return (
-    <ActionBar
-      user={user}
-      pending={pending}
-      answerAdmitted={response?.responseAdmission === "admitted"}
-      text={user ? first.payload.text : variantActions.text}
-      pluginActions={
-        user || readOnly ? undefined : variantActions.pluginActions
-      }
-      pluginActionScope={variantActions.actionScope}
-      timestamp={
-        user
-          ? (first.startedMs ?? first.endedMs)
-          : response?.responseCompletedAtMs
-      }
-      revertId={
-        user &&
-        isDirectUserSource(first.payload.source) &&
-        !readOnly &&
-        !first.temporary
-          ? first.messageId
-          : undefined
-      }
-      retryId={
-        !readOnly &&
-        retryOperationId &&
-        blocks.some((block) => retryEligible(block, retryOperationId)) &&
-        !blocks.some(
-          (block) =>
-            !!block.payload.failure && retryEligible(block, retryOperationId),
-        )
-          ? retryOperationId
-          : undefined
-      }
-      tokens={user ? undefined : answerTokenUsage(blocks, historyView)}
-    />
-  );
-}
-
-function shortSummary(text: string, max = 40) {
-  let line =
-    text
-      .trim()
-      .split("\n")
-      .find((l) => l.trim())
-      ?.trim() ?? t("conversation.noPromptText");
-  const sentence = line.match(/^.*?[。！？!?]/u)?.[0];
-  if (sentence && [...sentence].length >= 5) line = sentence;
-  return [...line].length > max
-    ? [...line].slice(0, max).join("") + "..."
-    : line;
-}
-interface NavTurn {
-  blockId: string;
-  index: number;
-  block: FeatureBlock;
-}
-function TurnNavigator({
-  turns,
-  active,
-  onNavigate,
-  busy = false,
-  canLoadOlder = false,
-  loadingOlder = false,
-  onLoadOlder,
-}: {
-  turns: NavTurn[];
-  active: number;
-  onNavigate: (index: number) => void;
-  busy?: boolean;
-  canLoadOlder?: boolean;
-  loadingOlder?: boolean;
-  onLoadOlder: () => void;
-}) {
-  const blocks = useConversationBlocks(turns.map((turn) => turn.block));
-  const summaries = blocks.map((block) =>
-    isCompactInstruction(block)
-      ? block.payload.text.startsWith('Compaction with "')
-        ? t("compaction.titleWith", {
-            instruction: shortSummary(block.payload.text.slice(17, -1), 30),
-          })
-        : t("compaction.title")
-      : shortSummary(block.payload.text),
-  );
-  const [hovered, setHovered] = useState<number | null>(null);
-  const [center, setCenter] = useState(50);
-  if (turns.length < 2 && !canLoadOlder) return null;
-  return (
-    <nav
-      className="turn-navigator-rail"
-      aria-label={t("conversation.turnNav")}
-      onMouseLeave={() => setHovered(null)}
-    >
-      <div className="turn-navigator-scroller">
-        {canLoadOlder && (
-          <button
-            className="turn-navigator-mark"
-            type="button"
-            aria-label={t(
-              loadingOlder
-                ? "conversation.loadingEarlier"
-                : "conversation.loadEarlier",
-            )}
-            title={t("conversation.loadEarlier")}
-            disabled={loadingOlder}
-            onClick={onLoadOlder}
-          >
-            <Icon name="clock" size={14} />
-          </button>
-        )}
-        {turns.map((turn, index) => (
-          <button
-            key={turn.blockId}
-            className="turn-navigator-mark"
-            type="button"
-            data-active={active === index}
-            data-busy={index === turns.length - 1 && busy}
-            aria-label={t("conversation.turnLabel", {
-              index: index + 1,
-              summary: summaries[index],
-            })}
-            aria-current={active === index ? "true" : "false"}
-            onPointerEnter={(e) => {
-              const button = e.currentTarget;
-              setCenter(
-                button.offsetTop +
-                  button.offsetHeight / 2 -
-                  (button.parentElement?.scrollTop ?? 0),
-              );
-              setHovered(index);
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onNavigate(index);
-            }}
-          >
-            <span className="turn-navigator-dot" />
-          </button>
-        ))}
-      </div>
-      {hovered != null && turns[hovered] && (
-        <div
-          className="turn-navigator-tooltip"
-          style={{ "--turn-preview-center": `${center}px` } as CSSProperties}
-        >
-          <div className="turn-tooltip-header">
-            <span className="turn-tooltip-tag">
-              {t("conversation.turnN", { n: hovered + 1 })}
-            </span>
-          </div>
-          <div className="turn-tooltip-summary">{summaries[hovered]}</div>
-        </div>
-      )}
-    </nav>
-  );
-}
 type ConversationProps = {
   transcript?: Transcript;
   readOnly?: boolean;
@@ -472,71 +68,6 @@ type ConversationProps = {
   sessionId?: string;
 };
 
-// The list selects immutable metadata owners; payloads stay in per-block subscriptions.
-function sameMetadataFields<T extends object>(before: T, after: T) {
-  return (Object.keys(after) as (keyof T)[]).every((key) =>
-    Object.is(before[key], after[key]),
-  );
-}
-function sameConversationMetadata(
-  before: ReturnType<typeof conversationMetadata>,
-  after: ReturnType<typeof conversationMetadata>,
-) {
-  return (Object.keys(after) as (keyof typeof after)[]).every((key) => {
-    if (key === "transcript")
-      return (
-        before.transcript === after.transcript ||
-        (!!before.transcript &&
-          !!after.transcript &&
-          sameMetadataFields(before.transcript, after.transcript))
-      );
-    if (key === "childHistory")
-      return (
-        before.childHistory === after.childHistory ||
-        (!!before.childHistory &&
-          !!after.childHistory &&
-          sameMetadataFields(before.childHistory, after.childHistory))
-      );
-    return Object.is(before[key], after[key]);
-  });
-}
-function conversationMetadata(state: AppState, provided: boolean) {
-  const source = state.transcript;
-  return {
-    owner: state.authSession?.principal?.owner,
-    sessionId: state.sessionId,
-    viewMode: state.viewMode,
-    conversationWidth: state.conversationWidth,
-    resolvedLocale: state.resolvedLocale,
-    compactOperation: state.compactOperation,
-    retryOperationId: state.retryOperationId,
-    isCreatingSession: state.isCreatingSession,
-    historyTruncated: state.historyTruncated,
-    executionActive: state.statistics?.activity.execution?.active,
-    childHistory:
-      state.popup.type === "subagentDetail"
-        ? {
-            parentId: state.popup.parentId,
-            childId: state.popup.childId,
-            nextCursor: state.popup.detail?.next_cursor,
-          }
-        : null,
-    transcript: provided
-      ? null
-      : {
-          historyView: source.historyView,
-          historyGap: source.historyGap,
-          historyTruncated: source.historyTruncated,
-          displayCoverage: source.displayCoverage,
-          turnLifecycle: source.turnLifecycle,
-          inboxActive: source.inboxActive,
-          sessionStatus: source.sessionStatus,
-          compactionActive: source.compactionActive,
-          pendingQuestions: source.pendingQuestions,
-          pendingPermission: source.pendingPermission,
-        },
-  };
-}
 
 export function Conversation(props: ConversationProps = {}) {
   const store = useAppStore();
@@ -607,6 +138,7 @@ function ConversationList({
   );
   const [showAll, setShowAll] = useState(false);
   const [foldBoundary, setFoldBoundary] = useState<string | null>(null);
+  const [historyWindow, setHistoryWindow] = useState<string | null>(null);
   const [toolExpanded, setToolExpanded] = useState<
     Record<string, { expanded: boolean; revision: number }>
   >({});
@@ -624,6 +156,9 @@ function ConversationList({
     Record<string, { open: boolean; revision: number }>
   >({});
   const liveExpanded = useRef(new Set<string>());
+  const executingToolCalls = useRef(new Set<string>());
+  const autoCollapsed = useRef(new Set<string>());
+  const [, setToolDisclosureRevision] = useState(0);
   const toolGroupKeys = useRef(new Map<string, string>());
   const assistantChunkKeys = useRef(new Map<string, string>());
   const nextChunkKey = useRef(0);
@@ -641,7 +176,13 @@ function ConversationList({
   const pauseRevision = useRef(0);
   const jumping = useRef(false);
   const pendingTurn = useRef<number | null>(null);
-  const historyLoad = useRef<object | null>(null);
+  const historyLoad = useRef<{ reveal: boolean } | null>(null);
+  const revealAll = () => {
+    if (historyLoad.current) historyLoad.current.reveal = false;
+    historyAnchor.current = null;
+    setHistoryWindow(null);
+    setShowAll(true);
+  };
   const historyAnchor = useRef<{
     scope: string;
     id: string;
@@ -662,6 +203,7 @@ function ConversationList({
     viewScopeKey,
     transcript.historyView?.lineage ?? "legacy",
     transcript.historyView?.epoch ?? null,
+    transcript.historyResetRevision ?? null,
   ]);
   const historyScope = useRef(historyScopeKey);
   historyScope.current = historyScopeKey;
@@ -831,8 +373,18 @@ function ConversationList({
   useLayoutEffect(() => {
     const host = scroll.current;
     const inner = host?.querySelector(".transcript-inner");
+    const footerWrap = host?.querySelector<HTMLElement>(
+      ".conversation-input-outer-wrap",
+    );
     if (!host || !inner) return;
+    const publishComposerHeight = () => {
+      const height = footerWrap ? `${footerWrap.offsetHeight}px` : "0px";
+      host.style.setProperty("--composer-height", height);
+      host.parentElement?.style.setProperty("--composer-height", height);
+    };
+    publishComposerHeight();
     const sync = () => {
+      publishComposerHeight();
       if (host.clientHeight === 0) return;
       if (following.current) followLatest();
       else {
@@ -841,11 +393,12 @@ function ConversationList({
       }
       captureReadingAnchor(true);
     };
-    // The footer is outside the scroller. Changes to its height resize the
-    // transcript viewport, but are never a request to resume following.
+    // The sticky footer lives inside the scroller; observe it so composer/dock
+    // growth keeps follow mode pinned and updates scroll-padding-bottom.
     const observer = new ResizeObserver(sync);
     observer.observe(inner);
     observer.observe(host);
+    if (footerWrap) observer.observe(footerWrap);
     const observed = new WeakSet<Element>();
     const observeThinking = () => {
       // The capped scroll host stops resizing at 480px. Observe its actual
@@ -968,24 +521,18 @@ function ConversationList({
     foldPolicy.current = decision.state;
     if (decision.fold) setFoldBoundary(boundary);
   }, [completion, blocks, navTurns, showAll, foldingBusy]);
-  const startTurn =
-    showAll || (!readOnly && transcript.pendingQuestions.length > 0)
-      ? 0
-      : Math.max(
-          0,
-          navTurns.findIndex((turn) => turn.blockId === foldBoundary),
-        );
-  const first = startTurn
-    ? Math.max(
-        0,
-        blocks.findIndex((b) => b.id === navTurns[startTurn]?.blockId),
-      )
-    : 0;
+  const boundary = historyWindow ??
+    (showAll || (!readOnly && transcript.pendingQuestions.length > 0)
+      ? null
+      : foldBoundary);
   const firstCard = blocks.findIndex((block) => block.kind === "question");
-  const visible = useMemo(
-    () => blocks.slice(firstCard >= 0 ? Math.min(first, firstCard) : first),
-    [blocks, firstCard, first],
-  );
+  const boundaryIndex = boundary === null
+    ? 0
+    : Math.max(0, blocks.findIndex((block) => block.id === boundary));
+  const first = firstCard < 0 ? boundaryIndex : Math.min(firstCard, boundaryIndex);
+  const hiddenIds = new Set(blocks.slice(0, first).map((block) => block.id));
+  const hiddenTurns = navTurns.filter((turn) => hiddenIds.has(turn.blockId)).length;
+  const visible = useMemo(() => blocks.slice(first), [blocks, first]);
   // Content updates notify pieces; only structure and overlays regroup.
   const stream = useMemo(() => chunks(groupBlocks(visible)), [visible]);
   const turnKey = (block: FeatureBlock) => {
@@ -1044,6 +591,10 @@ function ConversationList({
   });
   if (presentationScope.current !== presentationScopeKey) {
     presentationScope.current = presentationScopeKey;
+    for (const calls of [executingToolCalls.current, autoCollapsed.current])
+      for (const id of calls)
+        if (previousViewScope.current !== viewScopeKey || !survivingCalls.has(id))
+          calls.delete(id);
     for (const keys of [toolGroupKeys.current, assistantChunkKeys.current])
       for (const key of keys.keys())
         if (
@@ -1143,39 +694,72 @@ function ConversationList({
       scope === activeTurn &&
       (transcript.inboxActive === true || isBusy(transcript));
     const ids = item.blocks.map(callKey);
-    if (current) ids.forEach((id) => liveExpanded.current.add(id));
+    if (current)
+      for (const id of ids)
+        if (!autoCollapsed.current.has(id)) liveExpanded.current.add(id);
     const explicit = ids
       .map((id) => toolExpanded[id])
       .filter((choice) => choice !== undefined)
       .sort((left, right) => right.revision - left.revision)[0];
     const loaded = new Set(
       blocks
-        .filter((block) => block.kind === "tool" && turnKey(block) === scope)
+        .filter(
+          (block) =>
+            block.kind === "tool" && !isSubagent(block) && turnKey(block) === scope,
+        )
         .map(callKey),
     ).size;
     const summary = transcript.historyView?.turns.find(
       (turn) => `${turn.epoch}:${turn.turn}` === scope,
     );
+    const partial =
+      transcript.historyGap === true ||
+      (summary
+        ? loaded < summary.ordinary_tool_calls
+        : transcript.historyTruncated === true);
     const opened = item.blocks
       .filter((block) => toolOpen[callKey(block)]?.open)
       .sort(
         (left, right) =>
           toolOpen[callKey(right)].revision - toolOpen[callKey(left)].revision,
       )[0];
+    const expanded =
+      explicit?.expanded ?? ids.some((id) => liveExpanded.current.has(id));
     return {
-      expanded: explicit
-        ? explicit.expanded
-        : current || ids.some((id) => liveExpanded.current.has(id)),
-      active: current,
+      expanded,
       grouped: (toolGroupCounts.get(scope) ?? 0) > 1,
-      partial:
-        transcript.historyGap ||
-        (transcript.historyTruncated === true &&
-          (!summary || loaded < summary.ordinary_tool_calls)),
+      partial,
       rowKey: blockKey,
       openId: opened?.id ?? null,
+      onStatusesObserved: (statuses, group) => {
+        // Status-only updates notify the group without rerendering this list.
+        statuses.forEach((status, index) => {
+          if (isActiveToolStatus(status))
+            executingToolCalls.current.add(ids[index]);
+        });
+        if (
+          !statuses.every(isTerminalToolStatus) ||
+          !ids.some((id) => executingToolCalls.current.has(id))
+        ) return;
+        for (const id of ids) executingToolCalls.current.delete(id);
+        if (partial || explicit?.expanded || (expanded && opened)) return;
+
+        const document = group.ownerDocument;
+        const focusedRow = document.activeElement?.closest("[data-interaction-key]");
+        if (focusedRow && group.contains(focusedRow)) return;
+        const selection = document.getSelection();
+        if (selection && !selection.isCollapsed)
+          for (let index = 0; index < selection.rangeCount; index++)
+            if (selection.getRangeAt(index).intersectsNode(group)) return;
+
+        for (const id of ids) {
+          liveExpanded.current.delete(id);
+          autoCollapsed.current.add(id);
+        }
+        if (expanded) setToolDisclosureRevision((revision) => revision + 1);
+      },
       onExpandedChange: (expanded) => {
-        setShowAll(true);
+        revealAll();
         const revision = ++interactionRevision.current;
         markInteraction(blockKey(opened ?? item.blocks[0]), revision);
         setToolExpanded((previous) => ({
@@ -1184,7 +768,7 @@ function ConversationList({
         }));
       },
       onOpenChange: (id) => {
-        setShowAll(true);
+        revealAll();
         const revision = ++interactionRevision.current;
         const selected = item.blocks.find((block) => block.id === id);
         const interacted = selected ?? opened;
@@ -1211,8 +795,9 @@ function ConversationList({
       state.childHistory?.childId === viewId &&
       state.childHistory?.nextCursor != null
     : !provided && state.historyTruncated;
+  const canLoadEarlier = canLoadRemote || (!readOnly && first > 0);
   const loadOlder = async () => {
-    if (historyLoad.current || (startTurn === 0 && !canLoadRemote)) return;
+    if (historyLoad.current || (hiddenTurns === 0 && !canLoadEarlier)) return;
     const host = scroll.current;
     if (!host || host.clientHeight === 0) return;
     const rows = [...host.querySelectorAll<HTMLElement>("[data-history-id]")];
@@ -1238,16 +823,39 @@ function ConversationList({
     jumping.current = false;
     setStick(false);
     const scope = historyScopeKey;
-    const request = {};
+    const request = { reveal: true };
     historyLoad.current = request;
     setLoadingOlder(true);
     try {
-      if (startTurn > 0) setShowAll(true);
-      else
-        await dispatch({
-          type: readOnly ? "LoadEarlierChildMessages" : "LoadEarlier",
+      if (readOnly) {
+        if (hiddenTurns === 0) await dispatch({ type: "LoadEarlierChildMessages" });
+        if (historyScope.current === scope) setShowAll(true);
+      } else if (hiddenTurns > 0) {
+        setHistoryWindow(navTurns[hiddenTurns - 1].blockId);
+      } else if (!canLoadRemote) {
+        setHistoryWindow(null);
+        setShowAll(true);
+      } else {
+        // Keep intermediate pages resident but outside the reading window.
+        setHistoryWindow(blocks[first]?.id ?? null);
+        const result: { turnMessageId: string | null } | undefined = await dispatch({
+          type: "LoadEarlier",
+          untilUserTurn: true,
         });
-      if (historyScope.current === scope) setShowAll(true);
+        if (!result || !request.reveal || historyLoad.current !== request ||
+            historyScope.current !== scope)
+          return;
+        if (result.turnMessageId === null) {
+          setHistoryWindow(null);
+          setShowAll(true);
+        } else {
+          const user = registry.blocks().find((block) =>
+            block.messageId === result.turnMessageId &&
+            block.role === "user" && isDirectUserSource(block.payload.source),
+          );
+          if (user) setHistoryWindow(user.id);
+        }
+      }
     } finally {
       if (historyLoad.current === request) {
         historyLoad.current = null;
@@ -1327,6 +935,7 @@ function ConversationList({
   useLayoutEffect(() => {
     historyLoad.current = null;
     historyAnchor.current = null;
+    setHistoryWindow(null);
     setLoadingOlder(false);
   }, [historyScopeKey]);
   useLayoutEffect(() => {
@@ -1334,8 +943,6 @@ function ConversationList({
     const hadHistory = presentationReset.current;
     previousViewScope.current = viewScopeKey;
     presentationReset.current = true;
-    historyLoad.current = null;
-    historyAnchor.current = null;
     previousScrollTop.current = scroll.current?.scrollTop ?? 0;
     readingAnchor.current = null;
     bottomIntentUntil.current = 0;
@@ -1393,7 +1000,7 @@ function ConversationList({
     captureReadingAnchor();
   }, [presentationScopeKey]);
   useEffect(() => {
-    if (pendingTurn.current != null && showAll) {
+    if (pendingTurn.current != null && showAll && !historyWindow) {
       turnNodes()
         .find((node) => node.id === `${turnPrefix}${pendingTurn.current}`)
         ?.scrollIntoView();
@@ -1408,6 +1015,7 @@ function ConversationList({
     blocks.length,
     blocks.at(-1)?.payload.text,
     showAll,
+    historyWindow,
     state.viewMode,
   ]);
   const navigate = (index: number) => {
@@ -1419,7 +1027,7 @@ function ConversationList({
     setStick(false);
     setActive(index);
     pendingTurn.current = index;
-    if (!showAll) setShowAll(true);
+    if (!showAll || historyWindow) revealAll();
     else {
       turnNodes()
         .find((node) => node.id === `${turnPrefix}${index}`)
@@ -1427,6 +1035,18 @@ function ConversationList({
       pendingTurn.current = null;
       captureReadingAnchor();
     }
+  };
+  const inComposerFooter = (target: EventTarget | null) =>
+    target instanceof Element &&
+    target.closest(".conversation-input-outer-wrap") !== null;
+  const inScrollableComposerChild = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return false;
+    const scrollable = target.closest<HTMLElement>(
+      ".conversation-input-outer-wrap textarea, .composer-notification-dock, .conversation-permission-footer, .queue-dock-list",
+    );
+    return (
+      scrollable !== null && scrollable.scrollHeight > scrollable.clientHeight
+    );
   };
   return (
     <div
@@ -1445,14 +1065,18 @@ function ConversationList({
         className="transcript"
         data-following={stick}
         data-history-epoch={transcript.historyView?.epoch}
-        aria-live="polite"
-        onPointerDownCapture={(event) => recordReadingInteraction(event.target)}
+        onPointerDownCapture={(event) => {
+          if (!inComposerFooter(event.target))
+            recordReadingInteraction(event.target);
+        }}
         onFocusCapture={(event) => {
+          if (inComposerFooter(event.target)) return;
           recordReadingInteraction(event.target);
           if ((event.target as HTMLElement).closest(".transcript-inner"))
             pauseForReading();
         }}
         onClickCapture={(event) => {
+          if (inComposerFooter(event.target)) return;
           const target = event.target as HTMLElement;
           if (
             target.closest(
@@ -1476,9 +1100,14 @@ function ConversationList({
             pauseForReading();
         }}
         onTouchStart={(event) => {
+          if (inComposerFooter(event.target)) {
+            touchY.current = null;
+            return;
+          }
           touchY.current = event.touches[0]?.clientY ?? null;
         }}
         onTouchMove={(event) => {
+          if (inComposerFooter(event.target)) return;
           const nextY = event.touches[0]?.clientY;
           if (nextY == null || touchY.current == null) return;
           if (nextY < touchY.current) requestBottomFollow();
@@ -1493,6 +1122,7 @@ function ConversationList({
         }}
         onKeyDown={(event) => {
           if (
+            inComposerFooter(event.target) ||
             (event.target as HTMLElement).closest(
               "input, textarea, [contenteditable=true]",
             )
@@ -1515,6 +1145,7 @@ function ConversationList({
           }
         }}
         onWheel={(e) => {
+          if (inScrollableComposerChild(e.target)) return;
           if (e.deltaY > 0) requestBottomFollow();
           if (e.deltaY < 0) {
             bottomIntentUntil.current = 0;
@@ -1563,7 +1194,30 @@ function ConversationList({
           updateActive();
         }}
       >
-        <div className="transcript-inner">
+        {!readOnly && (
+          <div className="transcript-creation-status" role="status" aria-atomic="true">
+            {state.isCreatingSession && (
+              <div className="session-waiting-banner">
+                <Icon
+                  name="spinner"
+                  size={16}
+                  className="animate-spin"
+                  strokeWidth="2.5"
+                  aria-hidden="true"
+                />
+                <div>
+                  <strong className="output-notice-heading">
+                    {t(state.pendingSessionCreation ? "conversation.creatingTitle" : "conversation.connectingTitle")}
+                  </strong>
+                  <div className="output-notice-content">
+                    {t(state.pendingSessionCreation ? "conversation.creating" : "conversation.connecting")}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="transcript-inner" aria-live="polite">
           {historyChanged && (
             <ExpandableNotice
               className="child-content-notice"
@@ -1602,7 +1256,7 @@ function ConversationList({
               text={t("conversation.historyGap")}
             />
           )}
-          {startTurn === 0 && canLoadRemote && (
+          {hiddenTurns === 0 && canLoadEarlier && (
             <div className="transcript-history-fold-banner">
               <button
                 className="transcript-history-fold-btn"
@@ -1622,7 +1276,7 @@ function ConversationList({
               </button>
             </div>
           )}
-          {startTurn > 0 && (
+          {hiddenTurns > 0 && (
             <div className="transcript-history-fold-banner">
               <button
                 className="transcript-history-fold-btn"
@@ -1631,10 +1285,12 @@ function ConversationList({
               >
                 <Icon name="clock" />
                 <span>
-                  {t("conversation.showEarlierTurns", {
-                    count: startTurn,
-                    total: navTurns.length,
-                  })}
+                  {readOnly
+                    ? t("conversation.showEarlierTurns", {
+                        count: hiddenTurns,
+                        total: navTurns.length,
+                      })
+                    : t("conversation.showPreviousTurn")}
                 </span>
               </button>
             </div>
@@ -1738,22 +1394,7 @@ function ConversationList({
               </Fragment>
             );
           })}
-          {!readOnly && state.isCreatingSession ? (
-            <ExpandableNotice
-              className="session-waiting-banner"
-              tone="neutral"
-              role={null}
-              marker={
-                <Icon
-                  name="spinner"
-                  size={16}
-                  className="animate-spin"
-                  strokeWidth="2.5"
-                />
-              }
-              text={t("conversation.connecting")}
-            />
-          ) : !readOnly &&
+          {!readOnly && !state.isCreatingSession &&
             isBusy(transcript) &&
             !visible.some((b) => b.role === "assistant" && b.payload.text) ? (
             <div className="session-waiting-banner">
@@ -1766,37 +1407,63 @@ function ConversationList({
             </div>
           ) : null}
         </div>
-      </section>
-      <div className="conversation-input-outer-wrap">
-        <div className="conversation-input-anchor">
-          <FloatingScrollButton
-            following={stick}
-            targetRef={scroll}
-            threshold={85}
-            className="floating-scroll-bottom"
-            onScrollToBottom={toBottom}
-            tooltip={t("conversation.scrollLatest")}
-          />
-          {!readOnly && !footer && (
-            <ComposerNotificationDock
-              showHostNotice={!transcript.pendingPermission}
+        <div className="conversation-input-outer-wrap">
+          <div className="conversation-input-anchor">
+            <FloatingScrollButton
+              following={stick}
+              targetRef={scroll}
+              threshold={85}
+              className="floating-scroll-bottom"
+              onScrollToBottom={toBottom}
+              tooltip={t("conversation.scrollLatest")}
             />
-          )}
-          {footer ??
-            (!readOnly &&
-              (transcript.pendingPermission ? (
-                <div className="composer-stack conversation-permission-footer">
-                  <PermissionCard value={transcript.pendingPermission} />
-                </div>
-              ) : (
-                <ComposerStack
-                  onSubmitIntent={submissionIntent}
-                  hostNoticeInDock
-                />
-              )))}
+            {!readOnly && !footer && (
+              <ComposerNotificationDock
+                showHostNotice={
+                  !transcript.pendingPermission &&
+                  !(state.permissionProposals?.length)
+                }
+              />
+            )}
+            {footer ??
+              (!readOnly && (() => {
+                const pendingRequests = transcript.pendingPermission?.requests ?? [];
+                const pendingProposals = state.permissionProposals ?? [];
+                const hasPermissions =
+                  pendingRequests.length > 0 || pendingProposals.length > 0;
+                return (
+                  <div
+                    className={`conversation-composer-host${hasPermissions ? " has-permission-overlay" : ""}`}
+                  >
+                    {hasPermissions ? (
+                      <div
+                        key="perm-overlay"
+                        className="composer-stack conversation-permission-footer"
+                      >
+                        <PermissionReviewPanel
+                          requests={pendingRequests}
+                          proposals={pendingProposals}
+                        />
+                      </div>
+                    ) : null}
+                    <div
+                      key="composer-slot"
+                      className={hasPermissions ? "composer-underlay" : undefined}
+                      inert={hasPermissions || undefined}
+                      aria-hidden={hasPermissions || undefined}
+                    >
+                      <ComposerStack
+                        onSubmitIntent={submissionIntent}
+                        hostNoticeInDock
+                      />
+                    </div>
+                  </div>
+                );
+              })())}
+          </div>
         </div>
-      </div>
-      {/* 轮次导航 */}
+      </section>
+      {/* Turn navigator */}
       <TurnNavigator
         turns={navTurns}
         active={active}
@@ -1809,103 +1476,3 @@ function ConversationList({
     </div>
   );
 }
-const NativeStateViewer = lazy(() =>
-  import("./state-viewer/NativeStateViewer").then(({ NativeStateViewer }) => ({
-    default: NativeStateViewer,
-  })),
-);
-
-const NativePromptViewer = lazy(() => import("./prompt-viewer/NativePromptViewer"));
-
-export const ConversationPage = memo(function ConversationPage({
-  active = true,
-}: {
-  active?: boolean;
-}) {
-  const plugins = useClientPlugins();
-  const selected = useAppSelector((state) =>
-    JSON.stringify({
-      viewMode: state.viewMode,
-      sessionId: state.sessionId,
-      sessionPluginTab: state.sessionPluginTab,
-      conversationWidth: state.conversationWidth,
-      childOpen:
-        state.popup.type === "subagentDetail" &&
-        state.popup.parentId === state.sessionId,
-    }),
-  );
-  const state = useMemo(() => JSON.parse(selected), [selected]);
-  const tabs = sessionTabPlugins(
-    plugins.registry?.getSnapshot() ?? [],
-    (id) => plugins.registry?.isEnabled(id, state.sessionId) ?? false,
-  );
-  const activePlugin = selectedSessionPlugin(
-    state.sessionPluginTab,
-    state.sessionId,
-    tabs,
-  );
-  const dispatch = useAppDispatch();
-  useEffect(() => {
-    if (state.sessionPluginTab && !activePlugin && !plugins.initializing)
-      void dispatch({ type: "SelectViewTab", value: "chat" });
-  }, [state.sessionPluginTab, activePlugin, plugins.initializing, dispatch]);
-  const chat = !activePlugin && state.viewMode === "chat";
-  const childOpen = state.childOpen;
-  return (
-    <div
-      className="conversation-viewport"
-      style={
-        {
-          "--chat-content-width": `${state.conversationWidth}px`,
-        } as CSSProperties
-      }
-    >
-      <div
-        className="conversation-chat-pane"
-        data-active={chat && !childOpen}
-        style={
-          chat && !childOpen
-            ? {
-                display: "flex",
-                flexDirection: "column",
-                height: "100%",
-                flex: 1,
-                minHeight: 0,
-              }
-            : { display: "none" }
-        }
-      >
-        <Conversation />
-      </div>
-      {!activePlugin && state.viewMode === "trajectory" && (
-        <div style={{ display: childOpen ? "none" : "contents" }}>
-          <TrajectoryView active={active && !childOpen} />
-        </div>
-      )}
-      {!activePlugin && !childOpen && state.viewMode === "state" && (
-        <Suspense fallback={null}>
-          <NativeStateViewer sessionId={state.sessionId} active={active} />
-        </Suspense>
-      )}
-      {!activePlugin && !childOpen && state.viewMode === "prompt" && (
-        <Suspense fallback={null}>
-          <NativePromptViewer sessionId={state.sessionId} active={active} />
-        </Suspense>
-      )}
-      {activePlugin && !childOpen && (
-        <section
-          className="client-plugin-panel"
-          data-testid="session-plugin-panel"
-        >
-          <PluginSurface
-            key={`${state.sessionId}:${activePlugin}`}
-            pluginId={activePlugin}
-            target="session-tab"
-            visible={active}
-          />
-        </section>
-      )}
-      {childOpen && <SubAgentDetailDialog />}
-    </div>
-  );
-});

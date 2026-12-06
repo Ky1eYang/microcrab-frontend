@@ -472,9 +472,9 @@ test("settled source eviction retires variants, mounts and in-flight surface wor
     for (let i = 0; i < 512; i++)
       f.registry.rememberSettled(f.source({ block_id: `next-${i}` }));
     return {
-      source: f.registry.settled.has("b"),
+      source: f.registry.retention.hasSettled("b"),
       variants: f.registry.getBlockVariants("b").length,
-      retainedVariants: f.registry.variants.size,
+      retainedVariants: f.registry.retention.ownedIdentities(f.id).length,
       mounted: f.instance.surfaces.has(mounted.descriptor.surface_id),
       tree: f.instance.trees.has(mounted.descriptor.surface_id),
       aborted: mounted.controller.signal.aborted,
@@ -487,6 +487,80 @@ test("settled source eviction retires variants, mounts and in-flight surface wor
     mounted: false,
     tree: false,
     aborted: true,
+  });
+});
+
+test("byte pressure retires in-flight variants and keeps input preprocessing active", async ({
+  page,
+}) => {
+  const actual = await page.evaluate(async () => {
+    const f = (window as any).variantFixture();
+    const registry = f.registry;
+    f.apply({
+      block_variants: [f.variant(), f.variant({ variant_id: "old" })],
+    });
+    const seen: string[] = [];
+    registry.send = async (
+      _worker: unknown,
+      _generation: number,
+      request: any,
+    ) => {
+      const [phase, payload] = request.args;
+      seen.push(phase);
+      if (phase === "settled-blocks") {
+        const context = JSON.parse(request.args.at(-1));
+        if (
+          context.settled_blocks.length !== 1 ||
+          context.settled_blocks[0].length !== 64
+        )
+          throw new Error("expected a bounded settled identity snapshot");
+        for (let i = 0; i < 17; i++)
+          registry.rememberSettled(
+            f.source({
+              block_id: `pressure-${i}`,
+              text: "x".repeat(64 * 1024),
+            }),
+          );
+        return {
+          type: "result",
+          result: f.parse({
+            block_variants: [f.variant()],
+            remove_block_variants: [{ block_id: "b", variant_id: "old" }],
+            vars_patch: { count: 2 },
+          }),
+        };
+      }
+      return {
+        type: "result",
+        result: f.parse({
+          rewritten_input: JSON.parse(payload).input + " prepared",
+        }),
+      };
+    };
+    registry.publish();
+    registry.observe("settled-blocks", { blocks: [f.source()] });
+    await f.instance.queue;
+    const evicted = !registry.retention.hasSettled("b");
+    const stillRejected = f.rejects(() =>
+      f.apply({ block_variants: [f.variant()] }),
+    );
+    const submission = await registry.beforeSubmit("valid input");
+    return {
+      evicted,
+      stillRejected,
+      seen,
+      submission,
+      count: f.instance.vars.count,
+      variants: registry.getBlockVariants("b").length,
+    };
+  });
+  expect(actual).toEqual({
+    evicted: true,
+    stillRejected: true,
+    seen: ["settled-blocks", "before-submit"],
+    submission: { input: "valid input prepared" },
+    count: 2,
+    variants: 0,
   });
 });
 
@@ -521,7 +595,7 @@ for (const lifecycle of [
       }
       return {
         variants: f.registry.getBlockVariants("b").length,
-        retainedVariants: f.registry.variants.size,
+        retainedVariants: f.registry.retention.ownedIdentities(f.id).length,
         aborted: mounted.controller.signal.aborted,
         live: f.registry.live.has(f.id),
         status: f.registry.plugins.get(f.id).status,

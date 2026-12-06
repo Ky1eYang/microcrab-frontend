@@ -132,25 +132,17 @@ function decodePrompt(text: string, selection: PromptSelection): PromptResult {
 }
 
 export async function readFrozenPrompt(
-  api: Pick<ApiClient, "url" | "tabId">,
+  api: Pick<ApiClient, "readFrozenPromptRaw">,
   selection: PromptSelection,
   signal: AbortSignal,
 ): Promise<PromptResult> {
   const { sessionId, lineage, epoch } = selection;
-  const url = new URL(
-    api.url(`api/v1/sessions/${encodeURIComponent(sessionId)}/history/prompt`),
+  const response = await api.readFrozenPromptRaw(
+    sessionId,
+    lineage,
+    epoch,
+    signal,
   );
-  url.search = new URLSearchParams({
-    history_lineage: lineage,
-    epoch: String(epoch),
-  }).toString();
-  const response = await fetch(url, {
-    credentials: "include",
-    cache: "no-store",
-    redirect: "error",
-    headers: { Accept: "application/json", "x-client-tab-id": api.tabId },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-  });
   if (response.status === 409) {
     // Only this code denotes stale evidence; the server can also be busy.
     const result = JSON.parse(await readBody(response));

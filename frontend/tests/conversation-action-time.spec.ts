@@ -18,14 +18,10 @@ function pushRecord(
   backend: Awaited<ReturnType<typeof nativeBackend>>,
   record: NativeDisplayRecord,
 ) {
-  backend.event("display.batch", {
-    history_lineage: "selected",
-    after: 0,
-    scanned_through: record.sequence,
-    high_water: record.sequence,
-    next_cursor: null,
-    coverage: "available",
-    records: [record],
+  backend.event("model_observation", {
+    ...record.event,
+    live_revision: record.sequence,
+    attempt_id: record.attempt_id,
   });
 }
 

@@ -1,8 +1,11 @@
+@import "../features/views/conversation-cards.css";
+@import "../features/questions/secret-card.css";
 @import "./content-dialog.css";
 @import "../features/content-inspection/content-inspection.css";
 @import "./trajectory-content.css";
 @import "./composer-images.css";
 @import "./workspace-picker.css";
+@import "./segmented-control.css";
 
 /* ==========================================================================
    Session Rail: Project Group Header & Session Item Row
@@ -442,17 +445,28 @@
   flex-direction: column;
 }
 
-.transcript-inner {
+.transcript-inner,
+.transcript-creation-status {
   width: min(var(--chat-content-width), calc(100% - 48px));
   max-width: 100%;
   min-width: 0;
   margin: 0 auto;
+}
+
+.transcript-inner {
   display: flex;
   flex-direction: column;
   gap: 8px;
   box-sizing: border-box;
   padding-bottom: 16px;
   flex: 1 0 auto;
+}
+
+/* Keep keyboard-focused transcript controls clear of the sticky composer
+   without pushing focus inside the composer itself. */
+.transcript-inner
+  :is(a, button, summary, input, textarea, select, [tabindex], [contenteditable]) {
+  scroll-margin-bottom: calc(var(--composer-height, 0px) + var(--sp-2));
 }
 
 .transcript-history-fold-banner {
@@ -506,8 +520,7 @@
   align-self: flex-end;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  border-bottom-right-radius: var(--r-sm);
+  border-radius: var(--r-frame);
   padding: 10px 15px;
   max-width: 72%;
   margin: 0;
@@ -528,12 +541,6 @@
 .block[data-role="user"] .block-body p:last-child,
 .user-bubble p:last-child {
   margin-bottom: 0;
-}
-
-.block[data-role="assistant"].block-stream-error .block-body {
-  border-left: 2px solid var(--danger);
-  padding: var(--sp-2) var(--sp-3);
-  margin-top: var(--sp-1);
 }
 
 .block-error-badge {
@@ -943,6 +950,7 @@
   font-size: var(--fs-md);
   color: var(--text-2);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* Settings sections: unified subtle card containers across all tabs. */
@@ -1738,6 +1746,10 @@
   opacity: 1;
 }
 
+.composer-editor > .home-composer-textarea {
+  display: block;
+}
+
 /* Bottom Actions Bar */
 .composer-bottom-bar,
 .home-composer-bottom-bar {
@@ -2114,8 +2126,10 @@
 }
 
 .conversation-input-outer-wrap {
-  position: relative;
-  z-index: var(--z-rail);
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  z-index: calc(var(--z-rail) + 1);
   flex: none;
   width: 100%;
   display: flex;
@@ -2130,10 +2144,24 @@
   flex-direction: column;
   width: min(var(--chat-content-width), 100%);
   min-width: 0;
+  /* Anchors the floating scroll control just above the composer. */
+  position: relative;
 }
 
 .conversation-input-outer-wrap:not(:has(.composer-stack, .floating-scroll-bottom.is-visible, .composer-notification-row)) {
   display: none;
+}
+
+/* Keep read-only transcripts free of a 20px scrollHeight jump when only the
+   jump button toggles visibility. */
+.conversation-input-outer-wrap:not(:has(.composer-stack, .composer-notification-row)) {
+  height: 0;
+  padding-block: 0;
+}
+
+.conversation-input-outer-wrap:not(:has(.composer-stack, .composer-notification-row))
+  .floating-scroll-bottom {
+  bottom: max(20px, env(safe-area-inset-bottom));
 }
 
 .conversation-permission-footer,
@@ -2144,6 +2172,204 @@
 
 .conversation-permission-footer {
   max-height: min(50dvh, 440px);
+  position: relative;
+  z-index: 2;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+}
+
+.conversation-composer-host {
+  position: relative;
+  min-width: 0;
+}
+
+.conversation-composer-host.has-permission-overlay .composer-underlay {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  max-height: 100%;
+  overflow: hidden;
+  opacity: 0.01;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.permission-review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  padding: var(--sp-3);
+  max-height: min(48dvh, 420px);
+}
+
+.permission-review-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.permission-review-title {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}
+
+.permission-review-count {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.permission-review-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.permission-accordion-heading {
+  margin: 0;
+}
+
+.permission-accordion-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  background: transparent;
+  border: 0;
+  padding: var(--sp-1) 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.permission-accordion-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.permission-accordion-source {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.permission-accordion-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+}
+
+.permission-reason-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.permission-reason-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.permission-reason-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+
+.permission-pinned-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.header-pending-permissions-badge {
+  border-color: var(--warn);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.child-permission-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  overflow-y: auto;
+}
+
+.child-permission-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.child-permission-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.child-permission-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.child-permission-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.child-override-editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.permission-json-preview {
+  margin: 0;
+  padding: var(--sp-2);
+  background: var(--bg-muted);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+  overflow-x: auto;
+  max-height: 220px;
+}
+
+.child-decision-user-reason,
+.tool-diagnostic-user-reason {
+  color: var(--text);
+  font-size: var(--fs-xs);
 }
 
 /* Large queues should not grow the fixed-height footer past the composer. */
@@ -2381,7 +2607,8 @@
   padding: 4px 8px;
 }
 
-.model-item-row {
+.model-item-row,
+.model-recent-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2396,12 +2623,14 @@
   transition: all 0.12s ease;
 }
 
-.model-item-row:hover {
+.model-item-row:hover,
+.model-recent-row:hover {
   background: var(--bg-muted);
   border-color: var(--border);
 }
 
-.model-item-row[data-selected="true"] {
+.model-item-row[data-selected="true"],
+.model-recent-row[data-selected="true"] {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   border-color: var(--border-strong);
 }
@@ -2424,7 +2653,8 @@
   min-width: 0;
 }
 
-.model-item-name {
+.model-item-name,
+.model-recent-name {
   font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text);
@@ -2552,7 +2782,7 @@
 /* Turn Navigator (3B) */
 .turn-navigator-rail {
   position: absolute;
-  top: 50%;
+  top: calc((100% - var(--composer-height, 0px)) / 2);
   right: 12px;
   transform: translateY(-50%);
   display: flex;
@@ -2571,7 +2801,7 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  max-height: min(380px, calc(100vh - 220px));
+  max-height: min(380px, max(96px, calc(100dvh - 180px - var(--composer-height, 0px))));
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -3694,6 +3924,23 @@
   .tool-accordion-row > .tool-expanded-body {
     margin-left: 4px;
   }
+}
+
+.tool-media-attachment {
+  overflow-wrap: anywhere;
+}
+
+.tool-media-attachment :is(audio, video) {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+}
+
+.tool-media-attachment a[download] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  text-decoration: underline;
 }
 
 /* Tool Accordion Group (For multiple continuous tools) */
@@ -5878,11 +6125,12 @@
   height: 100%;
 }
 
-/* Keep the latest control in the footer instead of over transcript controls. */
+/* The control floats over the transcript's lower-right corner. Staying out of
+   flow keeps the transcript viewport stable when it appears. */
 .conversation-input-anchor .floating-scroll-bottom {
-  position: static;
-  align-self: flex-end;
-  margin-block-end: var(--sp-2);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--sp-2));
 }
 
 .conversation-input-anchor .floating-scroll-bottom.is-hidden {
@@ -6029,7 +6277,8 @@
 }
 
 @media (max-width: 767.98px) {
-  .transcript-inner {
+  .transcript-inner,
+  .transcript-creation-status {
     width: min(var(--chat-content-width), calc(100% - 2 * var(--sp-4)));
   }
 }
@@ -6357,4 +6606,9 @@
   .composer-model-pill .model-pill-variant-tag {
     display: none;
   }
+}
+
+.model-recent-group {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
 }

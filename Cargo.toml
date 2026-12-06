@@ -2,13 +2,11 @@
 resolver = "3"
 members = [
     "crates/xtask",
-    "crates/client/plugins/state-viewer",
     "crates/client/plugins/fixture",
-    "crates/client/plugins/mcp-bridge",
 ]
 
 [workspace.package]
-version = "0.2.15"
+version = "0.4.21"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Ky1eYang/microcrab-frontend"

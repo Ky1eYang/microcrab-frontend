@@ -24,12 +24,8 @@ export function InputSourceLabel({ source }: { source?: NativeInputSource }) {
     label = t("inputSource.unknown");
   }
   return (
-    <div
-      className="muted"
-      data-testid="input-source-label"
-      style={{ overflowWrap: "anywhere" }}
-    >
+    <header className="input-card-header" data-testid="input-source-label">
       {label}
-    </div>
+    </header>
   );
 }

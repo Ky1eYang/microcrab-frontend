@@ -87,7 +87,7 @@ async function setup(page: Page, content: NativeMessage[]) {
 }
 const tool = (page: Page, round: number) =>
   page.getByTestId("tool-row").filter({ hasText: `interaction_tool_${round}` });
-async function rememberInteraction(page: Page, chosen: Locator) {
+async function rememberInteraction(_page: Page, chosen: Locator) {
   await chosen.click();
   await rememberAlreadyOpenReading(chosen);
 }

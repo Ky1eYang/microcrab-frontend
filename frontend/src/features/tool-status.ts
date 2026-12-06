@@ -60,6 +60,12 @@ export const TOOL_STATUS_ICON: Record<ToolDisplayStatus, string> = {
 export const isActiveToolStatus = (status: ToolDisplayStatus) =>
   status === "running" || status === "cancelling";
 
+export const isTerminalToolStatus = (status: ToolDisplayStatus) =>
+  status === "succeeded" ||
+  status === "failed" ||
+  status === "cancelled" ||
+  status === "interrupted";
+
 /** Summarise outcomes of a group without reporting generic success. */
 export function toolOutcomeCounts(statuses: ToolDisplayStatus[]) {
   const counts: Partial<Record<ToolDisplayStatus, number>> = {};

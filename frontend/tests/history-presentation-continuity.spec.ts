@@ -13,6 +13,71 @@ function history(snapshot: NativeSnapshot, epoch: number) {
   };
 }
 
+test("a complete selected window reveals folded canonical turns after a live append", async ({
+  page,
+}) => {
+  const backend = await nativeBackend(page);
+  const snapshot = backend.snapshot();
+  const messages = (turn: number): NativeSnapshot["messages"] => [
+    {
+      id: `prompt-${turn}`,
+      role: "user",
+      text: `Original prompt ${turn}`,
+      parts: [],
+      tool_calls: [],
+      position: { epoch: 0, turn, round: 0 },
+    },
+    {
+      id: `answer-${turn}`,
+      role: "assistant",
+      text: `Canonical answer ${turn}`,
+      parts: [],
+      tool_calls: [],
+      position: { epoch: 0, turn, round: 1 },
+    },
+  ];
+  snapshot.session.status = "idle";
+  snapshot.inbox = { active: false, paused: false, items: [] };
+  snapshot.messages = [1, 2, 3].flatMap(messages);
+  snapshot.messages_truncated = false;
+  snapshot.next_cursor = null;
+  snapshot.history_view = history(snapshot, 0);
+  await page.goto("/#session/s1");
+
+  const transcript = page.locator("#conversation-transcript");
+  const disclosure = transcript.locator("button.transcript-history-fold-btn");
+  const firstAnswer = transcript.getByText("Canonical answer 1", {
+    exact: true,
+  });
+  await expect(disclosure).toBeVisible();
+  await expect(firstAnswer).toHaveCount(0);
+  await expect(transcript.getByTestId("conversation-load-earlier")).toHaveCount(
+    0,
+  );
+
+  const next = structuredClone(snapshot);
+  next.messages.push(...messages(4));
+  next.history_view = history(next, 0);
+  backend.publish(next);
+  await expect(
+    transcript.getByText("Canonical answer 4", { exact: true }),
+  ).toBeVisible();
+  await expect(firstAnswer).toHaveCount(0);
+  await disclosure.click();
+
+  await expect(
+    transcript.getByText("Original prompt 1", { exact: true }),
+  ).toHaveCount(1);
+  await expect(firstAnswer).toHaveCount(1);
+  await expect(
+    transcript.getByText("Canonical answer 4", { exact: true }),
+  ).toHaveCount(1);
+  await expect(disclosure).toHaveCount(0);
+  expect(
+    backend.commands.filter((command) => command.method === "session.blocks"),
+  ).toHaveLength(0);
+});
+
 for (const transition of ["first metadata", "forward epoch"] as const) {
   test(`${transition} preserves conversation reading DOM, disclosure and pause without a removal warning`, async ({
     page,

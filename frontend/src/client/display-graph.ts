@@ -368,7 +368,7 @@ export function observeDisplayGraph(
             block.preview.operationId === event.operation_id &&
             block.preview.callId === event.call_id &&
             !block.payload.text &&
-            !block.payload.attachments.length &&
+            !(block.payload.attachments?.length ?? 0) &&
             block.kind === "text"
           ),
       );
@@ -531,13 +531,20 @@ export function observeDisplayGraph(
       }
     }
     if (source.block_type.startsWith("tool")) {
-      if (typeof event.id === "string" && event.id) node.toolCallId = event.id;
+      if (typeof event.id === "string" && event.id) {
+        if (node.toolCallId && node.toolCallId !== event.id)
+          node.invalid = true;
+        else node.toolCallId = event.id;
+      }
       if (typeof event.name === "string" && event.name)
         node.toolName = event.name;
       node.block.callId = node.toolCallId;
       node.block.tool = {
         ...node.block.tool,
-        name: event.name ?? node.block.tool?.name ?? "tool",
+        name:
+          (typeof event.name === "string" && event.name) ||
+          node.block.tool?.name ||
+          "tool",
         callId: node.block.callId,
         input: node.block.tool?.input ?? {},
       };
@@ -916,6 +923,7 @@ export function composeDisplayGraph(
     );
   };
   const chronological = selected.reverse();
+  const canonicalTextFallback = new Set<string>();
   const toolSegments = new Map<string, DisplayGraphNode[]>();
   const toolKey = (node: DisplayGraphNode) =>
     JSON.stringify([node.identity.attempt_id, node.identity.stream_key]);
@@ -926,8 +934,29 @@ export function composeDisplayGraph(
     group.push(node);
     toolSegments.set(key, group);
   }
-  for (const group of toolSegments.values())
+  const toolIdsByStream = new Map<string, Set<string>>();
+  const streamsByToolId = new Map<string, Set<string>>();
+  const attemptToolId = (attempt: string, id: string) =>
+    JSON.stringify([attempt, id]);
+  for (const [key, group] of toolSegments) {
     group.sort((a, b) => a.identity.sequence - b.identity.sequence);
+    const ids = new Set(
+      group.flatMap((segment) =>
+        segment.toolCallId ? [segment.toolCallId] : [],
+      ),
+    );
+    toolIdsByStream.set(key, ids);
+    const attempt = group[0].identity.attempt_id;
+    const binding = graph.bindings?.[attempt];
+    if (!binding?.producer_block_ids.includes(group[0].identity.block_id))
+      continue;
+    for (const id of ids) {
+      const claim = attemptToolId(attempt, id);
+      const streams = streamsByToolId.get(claim) ?? new Set<string>();
+      streams.add(key);
+      streamsByToolId.set(claim, streams);
+    }
+  }
   for (const node of chronological) {
     if (node.canonical) {
       coveredSources.add(node.canonical.canonical_source_id);
@@ -1000,6 +1029,7 @@ export function composeDisplayGraph(
               toolPresentation: row.payload.toolPresentation,
               structured: row.payload.structured,
               attachments: row.payload.attachments,
+              mediaAttachments: row.payload.mediaAttachments,
             };
             call.tool = { ...call.tool, status: settledToolStatus(call) };
             call.displaySourceIds = [
@@ -1072,25 +1102,37 @@ export function composeDisplayGraph(
       sourceBinding && graph.remaps?.[sourceBinding.canonical_source_id];
     const binding =
       sourceBinding && remap ? { ...sourceBinding, ...remap } : sourceBinding;
+    let admittedTool = false;
+    let recoveredText: string | undefined;
     if (binding) {
-      let admittedFragment = !toolNode;
-      if (toolNode) {
-        const index = Number(
-          /^tool:(\d+)$/.exec(node.identity.stream_key)?.[1],
-        );
-        const acceptedCall =
-          binding.message.role === "assistant" && Number.isSafeInteger(index)
-            ? binding.message.tool_calls?.[index]
-            : undefined;
+      if (toolNode && binding.message.role === "assistant") {
+        const calls = binding.message.tool_calls ?? [];
+        const key = toolKey(node);
+        const ids = toolIdsByStream.get(key)!;
+        // The stream index belongs to the provider output. Canonical slots
+        // count only tools, so an explicit ID takes precedence within this binding.
+        const index =
+          ids.size === 1
+            ? calls.findIndex((call) => ids.has(call.id))
+            : Number(/^tool:(\d+)$/.exec(node.identity.stream_key)?.[1]);
+        const acceptedCall = Number.isSafeInteger(index)
+          ? calls[index]
+          : undefined;
+        const streams = acceptedCall
+          ? streamsByToolId.get(
+              attemptToolId(node.identity.attempt_id, acceptedCall.id),
+            )
+          : undefined;
         if (
+          !invalidContent &&
+          ids.size <= 1 &&
+          (!streams || (streams.size === 1 && streams.has(key))) &&
           acceptedCall &&
-          segments.every(
-            (segment) =>
-              !segment.toolCallId || segment.toolCallId === acceptedCall.id,
-          ) &&
+          calls.findIndex((call) => call.id === acceptedCall.id) === index &&
+          !calls.slice(index + 1).some((call) => call.id === acceptedCall.id) &&
           binding.tool_call_ids.includes(acceptedCall.id)
         ) {
-          admittedFragment = true;
+          admittedTool = true;
           block.toolCallIndex = index;
           block.callId = acceptedCall.id;
           block.tool = {
@@ -1105,7 +1147,7 @@ export function composeDisplayGraph(
       coveredSources.add(binding.canonical_source_id);
       block.messageId = binding.canonical_message_id;
       block.canonicalSourceId = binding.canonical_source_id;
-      if (admittedFragment && !invalidContent) {
+      if ((!toolNode || admittedTool) && !invalidContent) {
         block.responseAdmission = "admitted";
         const exact = responseIdentity(
           binding.canonical_message_id,
@@ -1133,7 +1175,7 @@ export function composeDisplayGraph(
       if (canonical) {
         block.position = canonical.position;
         block.payload.providerMetadata = canonical.payload.providerMetadata;
-        if (toolNode && binding.tool_call_ids.includes(block.callId ?? "")) {
+        if (admittedTool) {
           block.tool = { ...block.tool, ...canonical.tool };
           block.payload = {
             ...block.payload,
@@ -1156,22 +1198,34 @@ export function composeDisplayGraph(
             canonical.clientInvocationId ?? block.clientInvocationId;
         }
       }
-    }
-    const admittedTool =
-      toolNode && binding?.tool_call_ids.includes(block.callId ?? "") === true;
-    if (toolNode) {
-      if (!admittedTool) {
-        block.tool = { ...block.tool };
-        try {
-          block.tool.input = JSON.parse(content.text);
-        } catch {
-          block.tool.input = content.text;
+      if (node.identity.block_type === "text" && !invalidContent && !attemptCovered(node)) {
+        const committed = prior.find((row) => !row.displayGraphId && row.kind === "text" &&
+          row.messageId === binding.canonical_message_id && row.responseAdmission === "admitted" &&
+          (!row.canonicalSourceId || row.canonicalSourceId === binding.canonical_source_id));
+        const exactText = committed?.payload.text ?? canonical?.payload.text;
+        if (typeof exactText === "string" &&
+          (committed || graph.terminals?.[node.identity.attempt_id] === "validated") &&
+          new TextEncoder().encode(exactText).byteLength > (coverage.get(JSON.stringify([node.identity.attempt_id, "text"]))?.bytes ?? 0)) {
+          if (canonicalTextFallback.has(node.identity.attempt_id)) continue;
+          canonicalTextFallback.add(node.identity.attempt_id);
+          recoveredText = exactText;
         }
       }
-    } else block.payload.text = content.text;
+    }
+    if (toolNode) {
+      if (!admittedTool) {
+        const tool = { ...(block.tool ?? {}) };
+        try {
+          tool.input = JSON.parse(content.text);
+        } catch {
+          tool.input = content.text;
+        }
+        block.tool = tool;
+      }
+    } else block.payload.text = recoveredText ?? content.text;
     block.validated =
       !invalidContent &&
-      (admittedTool ||
+      (admittedTool || recoveredText !== undefined ||
         (node.terminal === "validated" &&
           content.contiguous &&
           attemptCovered(node)));
@@ -1267,7 +1321,9 @@ export function composeDisplayGraph(
         ownedSources.has(block.canonicalSourceId) &&
         !selectedSources.has(block.canonicalSourceId)
       ) &&
-      !(block.canonicalSourceId
+      ((block.role === "assistant" && block.kind === "text" && block.responseAdmission === "admitted" &&
+        !projected.some((row) => row.kind === "text" && row.messageId === block.messageId &&
+          row.responseAdmission === "admitted")) || !(block.canonicalSourceId
         ? coveredSources.has(block.canonicalSourceId)
         : coveredMessages.some(
             (message) =>
@@ -1275,7 +1331,7 @@ export function composeDisplayGraph(
               message.position?.epoch === block.position?.epoch &&
               message.position?.turn === block.position?.turn &&
               message.position?.round === block.position?.round,
-          )),
+          ))),
   );
   for (const [index, block] of fallback.entries()) {
     if (block.responseAdmission !== "admitted") continue;

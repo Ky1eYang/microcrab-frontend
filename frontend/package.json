@@ -1,6 +1,6 @@
 {
   "name": "microcrab-frontend",
-  "version": "0.2.38",
+  "version": "0.4.21",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,6 +13,9 @@
     "dev": "vite --host 127.0.0.1 --port 8080",
     "build": "tsc -b && vite build",
     "check": "tsc -b",
+    "check:tests": "tsc -p tsconfig.tests.json --noEmit",
+    "lint": "biome lint src scripts vite.config.ts",
+    "check:arch": "node scripts/check-arch.mjs",
     "test:browser": "playwright test",
     "test:plugin-abi": "playwright test tests/client-plugin-abi-v4.spec.ts --workers=1",
     "format": "prettier --write \"src/**/*.{ts,tsx}\" tests playwright.config.ts vite.config.ts",
@@ -31,6 +34,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
     "@lezer/highlight": "^1.2.5",
+    "@mercuryworkshop/epoxy-tls": "2.1.20-1",
     "echarts": "6.1.0",
     "katex": "0.19.1",
     "mermaid": "11.17.2",
@@ -46,6 +50,7 @@
     "katex": "$katex"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@playwright/test": "^1.64.1",
     "@types/katex": "0.16.8",
     "@types/node": "^26.6.5",

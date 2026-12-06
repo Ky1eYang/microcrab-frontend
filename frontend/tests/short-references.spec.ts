@@ -35,6 +35,7 @@ test("workspace collision labels use the digest, not the device namespace, and r
     id: `p${i}`,
     name: `Project ${i}`,
     host_id: `device-${hash}`,
+    root: "/",
   }));
   const groups = hostGroups(projects, () => "ws://same.example/bridge");
   expect(groups.map((g) => g.id)).toEqual(projects.map((p) => p.host_id));
@@ -68,20 +69,23 @@ test("projection preserves source, JSON lexemes and unclassified payloads", () =
       "arguments",
     ),
   ).toBeUndefined();
-  expect(
-    toolReferenceProjection(
-      { image_url: `file:${a}` },
-      "view-image",
-      "arguments",
-    ),
-  ).toMatchObject({ synthetic: true });
-  expect(
-    toolReferenceProjection(
-      { image_url: `https://example.com/${a}` },
-      "view-image",
-      "arguments",
-    ),
-  ).toBeUndefined();
+});
+
+test("Coding hash result and multi-file precondition slots are typed", () => {
+  const args = {
+    expected_hash: a,
+    preconditions: [
+      { path: "first", expected: a },
+      { path: "second", expected: "missing" },
+    ],
+  };
+  const projection = toolReferenceProjection(args, "coding-file", "arguments")!;
+  expect(projection.display).toContain(stem);
+  expect(projection.display).not.toContain(a);
+  expect(projection.display).toContain('"expected": "missing"');
+  const output = toolReferenceProjection({ file_hash: a }, "coding-file", "result")!;
+  expect(output.display).toContain(stem);
+  expect(output.display).not.toContain(a);
 });
 
 test("State projection uses descriptors and known paths, not custom field names", () => {
@@ -133,9 +137,9 @@ test("native transcript carries provenance from the DTO, not the tool's name", (
     },
     "/api",
   );
-  expect(unknown.tool.presentation).toBeUndefined();
-  expect(known.tool.presentation).toBe("coding-file");
-  expect(known.tool.input).toEqual(call.arguments);
+  expect(unknown.tool?.presentation).toBeUndefined();
+  expect(known.tool?.presentation).toBe("coding-file");
+  expect(known.tool?.input).toEqual(call.arguments);
 });
 
 test("ordinary copy is compact; exact evidence mode copies retained source bytes", async ({
@@ -161,6 +165,16 @@ test("ordinary copy is compact; exact evidence mode copies retained source bytes
     }),
   );
   await page.goto("/reference-fixture");
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const writeText = clipboard.writeText.bind(clipboard);
+    const writes: string[] = [];
+    Object.assign(window, { referenceClipboardWrites: writes });
+    clipboard.writeText = (value) => {
+      writes.push(value);
+      return writeText(value);
+    };
+  });
   const payload = page.getByTestId("reference-payload");
   await expect(payload.locator("pre")).toContainText(`${stem}…`);
   await expect(payload.locator("pre")).not.toContainText(a);
@@ -175,7 +189,13 @@ test("ordinary copy is compact; exact evidence mode copies retained source bytes
   await payload
     .getByRole("button", { name: /Copy exact evidence|复制精确证据/ })
     .click();
-  expect(await read()).toBe(raw);
+  const writes = await page.evaluate(
+    () => (window as Window & { referenceClipboardWrites?: string[] }).referenceClipboardWrites,
+  );
+  expect(writes?.at(-1)).toBe(raw);
+  // Some System clipboards encode text line breaks as CRLF.
+  expect(await read()).toMatch(/\r?\n$/);
+  expect((await read()).replaceAll("\r\n", "\n")).toBe(raw);
 });
 
 test("chat and trajectory report shorten certified slots without rewriting user text", async ({

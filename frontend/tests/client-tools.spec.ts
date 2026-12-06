@@ -4,7 +4,6 @@ import {
   parseQuestions,
   parseTodos,
   questionResult,
-  todosFromHistory,
   sameToolSchema,
 } from "../src/client/client-tools";
 import {

@@ -11,18 +11,6 @@ import { activeLocale, subscribeLocale, t } from "../../i18n";
 import { useAppSelector, useAppStore } from "../../state";
 import { ExpandableNotice } from "../ExpandableNotice";
 import { Icon } from "../shared";
-import "./secret-card.css";
-
-const visibilityLabels = {
-  en: {
-    reveal: (label: string) => `Reveal ${label}`,
-    remask: (label: string) => `Hide ${label}`,
-  },
-  "zh-CN": {
-    reveal: (label: string) => `显示：${label}`,
-    remask: (label: string) => `隐藏：${label}`,
-  },
-};
 
 type SecretField = NonNullable<PendingQuestion["secret"]>["secrets"][number];
 
@@ -72,8 +60,11 @@ function SecretInput({
         .get(key)
         ?.setSelectionRange(saved[0], saved[1], saved[2] ?? undefined);
   }, [disabled, inputs, key, revealed]);
-  const visibilityLabel =
-    visibilityLabels[locale][revealed ? "remask" : "reveal"](label);
+  const visibilityLabel = t(
+    revealed ? "secret.remask" : "secret.reveal",
+    { label },
+    locale,
+  );
   return (
     <div className="secret-field">
       <label htmlFor={id}>{label}</label>

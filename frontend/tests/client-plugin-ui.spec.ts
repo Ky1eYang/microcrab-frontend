@@ -59,14 +59,13 @@ ${source}`,
     await store.plugins.registry.action("microcrab.fixture", "inject", {
       value: { exact: 42 },
     });
-    await store.dispatch({ type: "ClosePluginPage" });
   });
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   await connectHostUI(page);
   const composer = page.getByTestId("composer").locator("textarea");
   await expect(composer).toBeEnabled();
   await page.evaluate(async () => {
     const store = (window as any).pluginSendStore;
-    // @ts-expect-error Browser source imports resolve through the test server.
     const { CommandError } = await import("/src/client/api.ts");
     const request = store.api.request.bind(store.api);
     (window as any).pluginSendCalls = { queue: 0, observe: 0 };
@@ -209,7 +208,7 @@ test("real Viewer renders pure values, reveals invisible values locally and pres
   await expect(
     manager.locator('article[data-plugin-id="microcrab.state-viewer"]'),
   ).toBeVisible();
-  await manager.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   const sidebar = page.getByTestId("client-plugin-sidebar");
   const viewerTab = sidebar.getByRole("tab", {
     name: "State Viewer",
@@ -250,14 +249,14 @@ test("real Viewer renders pure values, reveals invisible values locally and pres
   await expect(
     viewer.getByText("original-hidden-value", { exact: false }),
   ).toHaveCount(0);
-  await page.getByTestId("plugins-manage").click();
+  await page.getByRole("tab", { name: "插件管理", exact: true }).click();
   await manager.locator('[data-plugin-nav-id="microcrab.fixture"]').click();
   const fixture = manager.locator(
     'article[data-plugin-id="microcrab.fixture"]',
   );
   await fixture.getByLabel("在当前会话启用").click();
   await expect(fixture.getByLabel("在当前会话启用")).toBeChecked();
-  await manager.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   await selectSidebarPlugin(sidebar, "Component fixture");
   await page
     .getByTestId("client-plugin-sidebar")
@@ -277,7 +276,7 @@ test("real Viewer renders pure values, reveals invisible values locally and pres
     .getByRole("button", { name: "关闭", exact: true })
     .click();
   await expect(page.getByTestId("plugin-workspace-dialog")).toHaveCount(0);
-  await page.getByTestId("plugins-manage").click();
+  await page.getByRole("tab", { name: "插件管理", exact: true }).click();
   await manager.locator('[data-plugin-nav-id="microcrab.fixture"]').click();
   await expect(manager).toBeVisible();
   await page.reload();
@@ -296,22 +295,27 @@ test("real Component preprocessing caches exact operations and fences Session ch
   const assets = await realAssets(page);
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    // @ts-expect-error Browser source imports are resolved by the existing Vite test server.
     const { ClientPlugins } = await import("/src/state/client-plugins.ts");
-    // @ts-expect-error Browser source imports are resolved by the existing Vite test server.
     const { initialState } = await import("/src/state/model.ts");
-    const bridge = new ClientPlugins(() => ({ request: async () => ({}) }));
+    const bridge = new ClientPlugins((() => ({
+      request: async () => ({}) as any,
+    })) as any);
     const state = {
       ...initialState(),
       authSession: {
         authenticated: true,
-        principal: { owner: "plugin-preprocess-test" },
+        principal: {
+          owner: "plugin-preprocess-test",
+          subject: "plugin-preprocess-test",
+          display_name: "plugin-preprocess-test",
+          expires_at: 0,
+        },
       },
       sessionId: "s1",
     };
     bridge.sync(state);
-    await bridge.ready;
-    const registry = bridge.registry;
+    await (bridge as any).ready;
+    const registry = bridge.registry!;
     const mcpTargets = registry
       .getSnapshot()
       .find((p: any) => p.manifest.id === "microcrab.mcp-bridge")!.manifest
@@ -327,12 +331,12 @@ test("real Component preprocessing caches exact operations and fences Session ch
     });
     const original = {
       parts: [
-        { type: "text", text: "first" },
+        { type: "text" as const, text: "first" },
         {
-          type: "image",
-          source: { type: "attachment", attachment_id: "image-one" },
+          type: "image" as const,
+          source: { type: "attachment" as const, attachment_id: "image-one" },
         },
-        { type: "text", text: "second" },
+        { type: "text" as const, text: "second" },
       ],
     };
     const first = await bridge.preprocess(
@@ -385,13 +389,13 @@ test("real Component preprocessing caches exact operations and fences Session ch
   });
   expect(result.mcpTargets).toEqual(["sidebar", "setting-page"]);
   expect(result.first).toEqual(result.cached);
-  expect(result.first.parts).toEqual([
+  expect(result.first!.parts).toEqual([
     { type: "text", text: "checked: first\nsecond" },
     result.original.parts[1],
   ]);
   const mcpArtifact = assets.plugins.find(
     (entry: { id: string }) => entry.id === "microcrab.mcp-bridge",
-  ).sha256;
+  )!.sha256;
   const inventory = {
     name: "plugins",
     value: [
@@ -408,7 +412,7 @@ test("real Component preprocessing caches exact operations and fences Session ch
     persistence: "persisted",
     editors: ["client"],
   };
-  expect(result.first.variables.scoped_set).toEqual([
+  expect((result.first!.variables as any).scoped_set).toEqual([
     {
       name: "fixture_value",
       value: { original: 42 },
@@ -417,8 +421,8 @@ test("real Component preprocessing caches exact operations and fences Session ch
     },
     inventory,
   ]);
-  expect(JSON.stringify(result.first.variables)).not.toContain("authorization");
-  expect(JSON.stringify(result.first.variables)).not.toContain("endpoint");
+  expect(JSON.stringify(result.first!.variables)).not.toContain("authorization");
+  expect(JSON.stringify(result.first!.variables)).not.toContain("endpoint");
   expect(result.fenced).toBeNull();
   expect(result.rejected).toBeTruthy();
   expect(result.bypassed).toEqual({

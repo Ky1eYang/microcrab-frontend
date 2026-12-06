@@ -101,33 +101,33 @@ test.describe("permission policy editor", () => {
     const scoped = {
       agent: "coding",
       mode: "build",
-      tool: { kind: "glob", value: "file_*" },
+      tool: { kind: "glob" as const, value: "file_*" },
       args: [
-        { pointer: "/path", matcher: { kind: "glob", value: "docs/**" } },
+        { pointer: "/path", matcher: { kind: "glob" as const, value: "docs/**" } },
 
-        { pointer: "/overwrite", matcher: { kind: "exact", value: "false" } },
+        { pointer: "/overwrite", matcher: { kind: "exact" as const, value: "false" } },
       ],
-      action: "ask",
+      action: "ask" as const,
     };
     const scopedExact = {
       ...scoped,
-      tool: { kind: "exact", value: "write_file" },
-      action: "allow",
+      tool: { kind: "exact" as const, value: "write_file" },
+      action: "allow" as const,
     };
     const conditional = {
-      tool: { kind: "exact", value: "shell" },
+      tool: { kind: "exact" as const, value: "shell" },
       args: [
         {
           pointer: "/command",
-          matcher: { kind: "glob", value: "git status*" },
+          matcher: { kind: "glob" as const, value: "git status*" },
         },
       ],
-      action: "ask",
+      action: "ask" as const,
     };
     const simple = {
-      tool: { kind: "exact", value: "read_file" },
+      tool: { kind: "exact" as const, value: "read_file" },
       args: [],
-      action: "ask",
+      action: "ask" as const,
     };
     const config = {
       agent: "coding",
@@ -135,7 +135,7 @@ test.describe("permission policy editor", () => {
       defaults: [scoped],
       provider_defaults: [conditional],
       review: true,
-      initialization: "ask",
+      initialization: "ask" as const,
       overrides: [scoped, simple, conditional, scopedExact],
     };
     const inventory = {
@@ -148,9 +148,9 @@ test.describe("permission policy editor", () => {
           policy: config,
           compiled: [
             {
-              tool: { kind: "exact", value: "read_file" },
-              kind: "static",
-              action: "ask",
+              tool: { kind: "exact" as const, value: "read_file" },
+              kind: "static" as const,
+              action: "ask" as const,
             },
           ],
         },
@@ -420,11 +420,11 @@ test.describe("permission policy editor", () => {
       revision: 4,
       config: {
         review: false,
-        initialization: "ask",
+        initialization: "ask" as const,
         overrides: [
           {
-            tool: { kind: "glob", value: "file_*" },
-            action: "allow",
+            tool: { kind: "glob" as const, value: "file_*" },
+            action: "allow" as const,
           },
         ],
       },
@@ -438,17 +438,17 @@ test.describe("permission policy editor", () => {
       revision: 5,
       config: {
         review: false,
-        initialization: "ask",
+        initialization: "ask" as const,
         overrides: [
           {
-            tool: { kind: "exact", value: "shell" },
+            tool: { kind: "exact" as const, value: "shell" },
             args: [
               {
                 pointer: "/path",
-                matcher: { kind: "glob", value: "/assigned/**" },
+                matcher: { kind: "glob" as const, value: "/assigned/**" },
               },
             ],
-            action: "ask",
+            action: "ask" as const,
           },
         ],
       },

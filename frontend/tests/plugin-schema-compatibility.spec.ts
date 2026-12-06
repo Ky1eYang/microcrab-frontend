@@ -2,17 +2,16 @@ import { test, expect } from "@playwright/test";
 import { nativeBackend } from "./native-fixture";
 
 // This test also proves that a short-looking artifact pattern alone grants nothing.
-test("short artifact capability requires an exact known current or frozen schema", async ({
+test("short artifact capability requires the exact current plugin schema", async ({
   page,
 }) => {
   await nativeBackend(page);
   await page.goto("/");
   const actual = await page.evaluate(async () => {
     const hubPath = "/src/plugins/tool-hub.ts";
-    const compatibilityPath = "/src/plugins/tool-schema-compatibility.ts";
     const fixturePath = "/tests/plugin-short-schema-fixture.ts";
-    const { PLUGIN_META_TOOL_DEFINITION } = await import(hubPath);
-    const { supportsShortPluginArtifacts } = await import(compatibilityPath);
+    const { PLUGIN_META_TOOL_DEFINITION, supportsShortPluginArtifacts } =
+      await import(hubPath);
     const { previousShortArtifactSchema } = await import(fixturePath);
     const flat = structuredClone(PLUGIN_META_TOOL_DEFINITION.parameters);
     const previous = structuredClone(previousShortArtifactSchema);
@@ -28,10 +27,12 @@ test("short artifact capability requires an exact known current or frozen schema
       { ...flat, properties: { ...flat.properties, pin: { type: "string" } } },
     ];
     const before = JSON.stringify([flat, previous, legacy, unknowns]);
-    const accepted = [flat, previous].map(supportsShortPluginArtifacts);
-    const rejected = [legacy, ...unknowns].map(supportsShortPluginArtifacts);
+    const accepted = [flat].map(supportsShortPluginArtifacts);
+    const rejected = [previous, legacy, ...unknowns].map(
+      supportsShortPluginArtifacts,
+    );
     // Object key ordering is not a new schema version.
-    const reordered = Object.fromEntries(Object.entries(previous).reverse());
+    const reordered = Object.fromEntries(Object.entries(flat).reverse());
     return {
       accepted,
       rejected,
@@ -39,7 +40,7 @@ test("short artifact capability requires an exact known current or frozen schema
       unchanged: JSON.stringify([flat, previous, legacy, unknowns]) === before,
     };
   });
-  expect(actual.accepted).toEqual([true, true]);
+  expect(actual.accepted).toEqual([true]);
   expect(actual.rejected.every((supported) => !supported)).toBe(true);
   expect(actual.reordered).toBe(true);
   expect(actual.unchanged).toBe(true);

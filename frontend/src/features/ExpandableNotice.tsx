@@ -8,7 +8,6 @@ import {
 } from "react";
 import { t } from "../i18n";
 import { Icon } from "../shell/Icon";
-import "../styles/notice.css";
 
 export type NoticeTone = "warn" | "danger" | "neutral" | "info" | "success";
 

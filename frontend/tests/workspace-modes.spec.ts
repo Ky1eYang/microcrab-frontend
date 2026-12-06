@@ -226,7 +226,7 @@ test("Chat Only binds explicit flavor before attach without browser execution as
       },
     };
     const routed: unknown[] = [];
-    const conversations = new BrowserConversations(api, async (frame) => {
+    const conversations = new BrowserConversations(api, async (frame: unknown) => {
       routed.push(frame);
     });
     try {

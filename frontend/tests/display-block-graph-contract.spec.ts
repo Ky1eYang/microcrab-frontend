@@ -1,11 +1,9 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { applyDisplayBatch } from "../src/client/display-replay";
+import { replayDisplayObservations } from "../src/client/live-display";
 import { applySnapshot } from "../src/client/projector";
-import { applyDisplayGraphEnvelope } from "../src/client/display-graph";
+import { type DisplayGraphEnvelope, applyDisplayGraphEnvelope } from "../src/client/display-graph";
 import type {
-  NativeDisplayBatch,
-  NativeDisplayPage,
   NativeDisplayRecord,
 } from "../src/client/types";
 import {
@@ -49,16 +47,15 @@ const fixture = JSON.parse(
   ),
 ) as {
   frames: NativeDisplayRecord[];
-  page: NativeDisplayPage;
-  settled: NativeDisplayPage;
+  page: ArchiveFixture;
+  settled: ArchiveFixture;
 };
-function batch(page: NativeDisplayPage, after = 0): NativeDisplayBatch {
-  return {
-    ...page,
-    history_lineage: "selected",
-    after,
-    scanned_through: page.high_water,
-  };
+interface ArchiveFixture { records: NativeDisplayRecord[]; high_water: number; graph?: DisplayGraphEnvelope }
+function batch(page: ArchiveFixture, _after = 0): ArchiveFixture { return page; }
+function applyDisplayBatch(transcript: ReturnType<typeof graphTranscript>, sessionId: string, page: ArchiveFixture): boolean {
+  if (page.graph && !applyDisplayGraphEnvelope(transcript, sessionId, page.graph, false)) return false;
+  replayDisplayObservations(transcript, sessionId, page.records);
+  return true;
 }
 function displayed(transcript: ReturnType<typeof graphTranscript>) {
   return graphRows(transcript).map((block) => ({
@@ -69,7 +66,7 @@ function displayed(transcript: ReturnType<typeof graphTranscript>) {
   }));
 }
 
-test("actual native recorder metadata gives live and attach the identical selected graph", () => {
+test("native recorder certificates reconstruct the same graph from diagnostic records", () => {
   let live = graphTranscript();
   for (const frame of fixture.frames) emit(live, structuredClone(frame));
   const idle = snapshot();
@@ -84,7 +81,7 @@ test("actual native recorder metadata gives live and attach the identical select
   expect(graphRows(attached).map((block) => block.id)).toEqual(selectedIds);
   expect(displayed(attached)).toEqual(displayed(live));
   expect(
-    graphRows(attached).find((block) => block.kind === "tool")?.tool.input,
+    graphRows(attached).find((block) => block.kind === "tool")?.tool?.input,
   ).toEqual({ path: "README.md" });
   expect(
     graphRows(attached)

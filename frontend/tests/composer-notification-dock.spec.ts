@@ -133,25 +133,26 @@ for (const width of [1440, 390]) {
       )
       .toEqual([true, false]);
 
-    const clearance = async () => {
-      const [chat, controls] = await Promise.all([
+    const fullHeightDelta = async () => {
+      const [wrap, chat] = await Promise.all([
+        bounds(page.locator(".transcript-wrap")),
         bounds(transcript),
-        bounds(footer(page)),
       ]);
-      return controls.y - (chat.y + chat.height);
+      return Math.abs(wrap.height - chat.height);
     };
     const finalClearance = async () => {
-      const [line, chat] = await Promise.all([
+      const [line, controls] = await Promise.all([
         bounds(finalText),
-        bounds(transcript),
+        bounds(footer(page)),
       ]);
-      return chat.y + chat.height - (line.y + line.height);
+      return controls.y - (line.y + line.height);
     };
     await expect(transcript).toHaveAttribute("data-following", "true");
-    await expect.poll(clearance).toBeGreaterThanOrEqual(0);
+    await expect.poll(fullHeightDelta).toBeLessThanOrEqual(1);
     await expect.poll(finalClearance).toBeGreaterThanOrEqual(15);
     await expect(latest).toBeHidden();
 
+    const settledHeight = await transcript.evaluate((el) => el.clientHeight);
     await transcript.evaluate((el) => {
       el.scrollTop = 400;
     });
@@ -162,7 +163,11 @@ for (const width of [1440, 390]) {
       bounds(transcript),
       bounds(dock(page)),
     ]);
-    expect(button.y).toBeGreaterThanOrEqual(chat.y + chat.height);
+    /* The jump control floats over the transcript's lower edge. Revealing it must
+       not resize the transcript viewport, and it stays above the composer dock. */
+    expect(chat.height).toBe(settledHeight);
+    expect(button.y).toBeGreaterThanOrEqual(chat.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(chat.y + chat.height);
     expect(button.y + button.height).toBeLessThanOrEqual(notice.y);
     const top = await transcript.evaluate((el) => el.scrollTop);
 
@@ -184,7 +189,7 @@ for (const width of [1440, 390]) {
     await expect
       .poll(() => transcript.evaluate((el) => el.scrollTop))
       .toBe(top);
-    await expect.poll(clearance).toBeGreaterThanOrEqual(0);
+    await expect.poll(fullHeightDelta).toBeLessThanOrEqual(1);
     await latest.click();
     await expect(transcript).toHaveAttribute("data-following", "true");
     await expect(latest).toBeHidden();

@@ -90,6 +90,14 @@
   line-height: 1.35;
 }
 
+.plugin-network-settings-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
 .user-settings-dialog :is(.settings-row-info, .settings-form-group, .settings-input) {
   min-inline-size: 0;
 }
@@ -98,24 +106,23 @@
   line-height: 1.5;
 }
 
-.user-settings-dialog :is(.settings-actions-row, .preset-buttons, .segmented, .mc-seg-group) {
+.user-settings-dialog :is(.settings-actions-row, .preset-buttons, .mc-seg-group) {
   flex-wrap: wrap;
   max-inline-size: 100%;
 }
 
-.user-settings-dialog :is(.segmented, .mc-seg-group) {
+.user-settings-dialog .mc-seg-group {
   border-color: var(--border-strong);
   background: var(--bg-subtle);
   padding: 2px;
   border-radius: var(--r-md);
 }
 
-.user-settings-dialog :is(.segmented-option, .mc-seg-btn, .preset-btn, .mc-state-btn) {
+.user-settings-dialog :is(.mc-seg-btn, .preset-btn, .mc-state-btn) {
   min-block-size: 28px;
   border-radius: 6px;
 }
 
-.user-settings-dialog .segmented-option[aria-checked="true"],
 .user-settings-dialog .mc-seg-btn[aria-pressed="true"] {
   background: var(--surface);
   color: var(--text);
@@ -125,12 +132,12 @@
   text-underline-offset: 0.2em;
 }
 
-.user-settings-dialog :is(.settings-nav-item, .provider-acc-head, .segmented-option, .mc-seg-btn):focus-visible {
+.user-settings-dialog :is(.settings-nav-item, .provider-acc-head, .mc-seg-btn):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
-.user-settings-dialog :is(.settings-nav-item, .settings-close-btn, .preset-btn, .segmented-option, .mc-seg-btn):active {
+.user-settings-dialog :is(.settings-nav-item, .settings-close-btn, .preset-btn, .mc-seg-btn):active {
   background: var(--bg-muted);
   color: var(--ink);
 }

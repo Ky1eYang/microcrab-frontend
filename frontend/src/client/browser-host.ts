@@ -11,7 +11,10 @@ export class BrowserHostTransport {
   private data: Item[] = [];
   private bytes = 0;
   private pumping = false;
-  constructor(private socket: () => WebSocket | null) {}
+  constructor(
+    private socket: () => WebSocket | null,
+    private sendText: (socket: WebSocket, text: string) => Promise<void>,
+  ) {}
   send(frame: unknown): Promise<void> {
     const socket = this.socket();
     if (!socket || socket.readyState !== 1)
@@ -48,7 +51,8 @@ export class BrowserHostTransport {
     this.pumping = true;
     try {
       while (this.control.length || this.data.length) {
-        const item = this.control[0] ?? this.data[0];
+        const lane = this.control.length ? this.control : this.data;
+        const item = lane[0];
         if (this.socket() !== item.socket || item.socket.readyState !== 1)
           throw Error("Browser Host route lost");
         if (Date.now() >= item.deadline)
@@ -57,8 +61,8 @@ export class BrowserHostTransport {
           await new Promise((resolve) => setTimeout(resolve, 10));
           continue;
         }
-        item.socket.send(item.text);
-        (this.control.length ? this.control : this.data).shift();
+        await this.sendText(item.socket, item.text);
+        lane.shift();
         this.bytes -= item.bytes;
         item.resolve();
       }

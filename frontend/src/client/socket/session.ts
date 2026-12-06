@@ -7,11 +7,14 @@ import { reportDiagnostic, silenceDiagnostic } from "../diagnostics";
 import { TransportDiagnosticStreak } from "../transport-diagnostics";
 import { CommandError } from "../errors";
 import { materialize } from "../increments";
+import { encodeCommand } from "./codec";
+import { BootstrapBuffer } from "./bootstrap";
 import {
-  decodeFrame,
-  encodeCommand,
-  MAX_FRAME_BYTES as MAX_FRAME,
-} from "./codec";
+  ApplicationFrameReader,
+  ApplicationFrameWriter,
+  DEFAULT_APPLICATION_FRAME_BYTES,
+  fitsFrame,
+} from "./application-frames";
 import type {
   NativeEvent,
   NativeSnapshot,
@@ -20,7 +23,6 @@ import type {
 } from "../types";
 
 const MAX_PENDING = 64;
-const MAX_RECOVERY_ATTEMPTS = 6;
 const MAX_RETRY_MS = 10_000;
 const STABLE_CONNECTION_MS = 5_000;
 let nextConnection = 0;
@@ -37,14 +39,14 @@ type CloseCause =
 export type SessionRecoveryStatus = "recovering" | "failed" | "forbidden";
 
 interface Handlers {
-  event: (event: NativeEvent) => void;
+  event: (event: NativeEvent, textBytes: number, wireSequence: number) => void;
   resubscribed?: (subscription: NativeSubscription) => void;
   authRequired?: () => void;
   recovery?: (status: SessionRecoveryStatus | null) => void;
 }
 
 function recoveryDelay(attempt: number) {
-  const ceiling = Math.min(1000 * 2 ** (attempt - 1), MAX_RETRY_MS);
+  const ceiling = Math.min(1000 * 2 ** Math.min(attempt - 1, 4), MAX_RETRY_MS);
   return Math.round(ceiling * (0.5 + Math.random() * 0.5));
 }
 
@@ -69,10 +71,15 @@ function mayRecover(error: unknown) {
   );
 }
 
+function recoverBootstrap(error: unknown) {
+  return error instanceof CommandError &&
+    ["disconnected", "timed_out", "bootstrap_gap"].includes(error.code);
+}
+
 interface Pending {
   resolve: (value: any) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  cancelDeadline?: () => void;
   mutation: boolean;
 }
 
@@ -83,6 +90,10 @@ interface Pending {
  * replacement. */
 export class SessionSocket {
   private socket: WebSocket | null = null;
+  private writer: ApplicationFrameWriter | null = null;
+  private reader: ApplicationFrameReader | null = null;
+  private pendingPreviewAck = 0;
+  private sendingPreviewAck = false;
   private diagnostics = new TransportDiagnosticStreak("session_socket");
   private pending = new Map<string, Pending>();
   private subscription: NativeSubscription | null = null;
@@ -93,18 +104,21 @@ export class SessionSocket {
   private attempts = 0;
   private recoveryStatus: SessionRecoveryStatus | null = null;
   private stableSince = 0;
+  private needsFreshPage = false;
+  private bootstrap?: BootstrapBuffer;
   private closeCurrent?: (cause: CloseCause, code?: number) => void;
   private handlers!: Handlers;
 
   constructor(
     private readonly urlFor: (path: string) => string,
     private readonly resumeQuery?: () => {
-      display_watermark: number;
       history_lineage?: string;
     },
     private readonly appliedBoundary?: (
       subscription: NativeSubscription,
-    ) => { applied: number; watermark: number } | undefined,
+    ) => { applied: number } | undefined,
+    private readonly frameBytes?: () => number | undefined,
+    private readonly bootstrapBatches?: () => boolean,
   ) {}
 
   get status() {
@@ -122,9 +136,7 @@ export class SessionSocket {
   }
 
   private receivedBoundary() {
-    // The advertised server high_water is availability, not client receipt.
-    // Only the projector's validated scanned_through may skip replay records.
-    return this.resumeQuery?.() ?? { display_watermark: 0 };
+    return this.resumeQuery?.() ?? {};
   }
 
   /** The Session this socket subscribed. Commands are valid only while it matches. */
@@ -133,10 +145,10 @@ export class SessionSocket {
   }
 
   /** Opens this socket and resolves with its first `subscribed` frame. A later
-   * close of the same selection reconnects with the last watermark. */
+   * close of the same selection refreshes the selected latest window. */
   open(
     sessionId: string,
-    query: { display_watermark: number; history_lineage?: string },
+    query: { history_lineage?: string },
     handlers: Handlers,
   ): Promise<NativeSubscription> {
     if (this.socket || this.retry !== undefined || this.recovery)
@@ -145,7 +157,29 @@ export class SessionSocket {
       );
     this.stopped = false;
     this.handlers = handlers;
-    return this.start(sessionId, query);
+    return this.openInitial(sessionId, query);
+  }
+
+  private async openInitial(sessionId: string, query: ReturnType<SessionSocket["receivedBoundary"]>) {
+    let lastCursor: string | undefined;
+    let refreshed = false;
+    for (;;) {
+      try {
+        return await this.start(sessionId, query);
+      } catch (error) {
+        if (this.stopped || !recoverBootstrap(error)) throw error;
+        const cursor = this.bootstrap?.cursor;
+        if (cursor && cursor !== lastCursor) {
+          lastCursor = cursor;
+          query = { history_lineage: this.bootstrap?.lineage };
+        } else {
+          if (!lastCursor || refreshed) throw error;
+          this.bootstrap = undefined;
+          refreshed = true;
+          query = {};
+        }
+      }
+    }
   }
 
   private start(
@@ -158,14 +192,25 @@ export class SessionSocket {
         this.urlFor(`api/v1/sessions/${encodeURIComponent(sessionId)}/ws`),
       );
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      url.searchParams.set(
-        "display_watermark",
-        String(query.display_watermark),
-      );
+      url.searchParams.set("protocol", "2");
+      const deliveryProgress = this.frameBytes?.() !== undefined;
+      if (deliveryProgress) url.searchParams.set("delivery_progress", "true");
+      const bootstrapBatches = this.bootstrapBatches?.() === true;
+      if (bootstrapBatches) {
+        url.searchParams.set("bootstrap_batches", "true");
+        if (this.bootstrap?.sessionId === sessionId && this.bootstrap.cursor)
+          url.searchParams.set("bootstrap_cursor", this.bootstrap.cursor);
+      }
       if (query.history_lineage)
         url.searchParams.set("history_lineage", query.history_lineage);
       const socket = new WebSocket(url);
+      const reader = new ApplicationFrameReader();
+      const writer = new ApplicationFrameWriter(socket);
       this.socket = socket;
+      this.writer = writer;
+      this.reader = reader;
+      this.pendingPreviewAck = 0;
+      this.sendingPreviewAck = false;
       const connection = ++nextConnection;
       const attempt = this.attempts;
       let phase: "opening" | "open" | "initial_page" | "subscribed" = "opening";
@@ -175,14 +220,15 @@ export class SessionSocket {
       let hasPage = false;
       let initial: NativeSubscription | null = null;
       let receivedSequence: number | undefined;
-      let closedAt: { applied?: number; watermark: number } | undefined;
+      let closedAt: { applied?: number } | undefined;
+      let eventOrder = 0;
       let remaining = 0;
+      let bootstrapStart: Record<string, any> | undefined;
       const cursor = () =>
         (phase === "subscribed" && initial
           ? this.appliedBoundary?.(initial)
           : undefined) ?? {
           applied: undefined,
-          watermark: query.display_watermark,
         };
       const close = (cause: CloseCause, code?: number) => {
         if (closeCause) return;
@@ -192,27 +238,57 @@ export class SessionSocket {
         // A timed-out open cannot later become a valid attachment, even if
         // its transport takes longer to emit the close event.
         clearTimeout(opening);
+        reader.reset();
+        writer.stop();
         socket.close(code);
       };
       this.closeCurrent = close;
-      // The initial page is part of opening, not merely the HTTP upgrade.
-      const opening = setTimeout(() => {
+      // Bound the handshake wait. Once the peer announces its initial events,
+      // finish that barrier or observe a connection failure.
+      const openingTimeout = () => {
         failure = new CommandError(
           "timed_out",
           "Session attachment timed out",
           true,
         );
         close("opening_timeout");
-      }, 60_000);
+      };
+      let opening = setTimeout(openingTimeout, 60_000);
+      const recordOpeningProgress = () => {
+        clearTimeout(opening);
+        opening = setTimeout(openingTimeout, 60_000);
+      };
+      const complete = (subscription: NativeSubscription) => {
+        initial = subscription;
+        eventOrder = subscription.sequence;
+        receivedSequence = subscription.sequence;
+        settled = true;
+        phase = "subscribed";
+        this.ready = true;
+        this.stableSince = performance.now();
+        this.diagnostics.connected();
+        clearTimeout(opening);
+        this.bootstrap = undefined;
+        this.subscription = subscription;
+        resolve(subscription);
+      };
+      const bootstrapGap = () => {
+        failure = new CommandError("bootstrap_gap", "Invalid selected Session bootstrap sequence or window");
+        close("invalid_frame", 4002);
+      };
       socket.onopen = () => {
         if (!closeCause) phase = "open";
       };
       socket.onmessage = ({ data }) => {
         if (socket !== this.socket || closeCause) return;
-        const decoded = decodeFrame(data);
-        if (!decoded.ok) {
+        const decoded = reader.push(data, this.frameBytes?.());
+        if (decoded.kind === "part") {
+          if (!initial) recordOpeningProgress();
+          return;
+        }
+        if (decoded.kind === "error") {
           failure = new CommandError(
-            "invalid_result",
+            bootstrapStart ? "bootstrap_gap" : "invalid_result",
             "Invalid Session WebSocket frame",
             false,
             false,
@@ -225,6 +301,11 @@ export class SessionSocket {
         }
         const frame = decoded.frame;
         if (!settled) {
+          if (deliveryProgress && !initial && frame.type === "subscription_pending" &&
+            frame.v === 1 && frame.session_id === sessionId) {
+            recordOpeningProgress();
+            return;
+          }
           if (frame.type === "error") {
             failure = new CommandError(
               frame.error?.code ?? "unavailable",
@@ -236,6 +317,47 @@ export class SessionSocket {
               this.handlers.authRequired?.();
             return;
           }
+          if (bootstrapBatches && !initial && frame.type === "subscription_bootstrap") {
+            if (!bootstrapStart) {
+              const selected = frame.sequence === 0 && BootstrapBuffer.start(frame, sessionId, this.bootstrap);
+              if (!selected) return bootstrapGap();
+              this.bootstrap = selected;
+              bootstrapStart = frame;
+              phase = "initial_page";
+              receivedSequence = frame.sequence;
+              recordOpeningProgress();
+              return;
+            }
+            const selected = this.bootstrap!;
+            if (frame.v !== 1 || frame.session_id !== sessionId ||
+              frame.subscription_id !== bootstrapStart.subscription_id ||
+              frame.generation !== bootstrapStart.generation || frame.sequence !== receivedSequence! + 1)
+              return bootstrapGap();
+            if (frame.stage === "batch") {
+              if (!selected.apply(frame)) return bootstrapGap();
+              receivedSequence = frame.sequence;
+              recordOpeningProgress();
+              return;
+            }
+            const assembled = selected.finish(frame);
+            if (!assembled) return bootstrapGap();
+            try {
+              const subscription = subscriptionOf({
+                ...bootstrapStart,
+                type: "subscribed",
+                sequence: frame.sequence,
+                initial_events: 1,
+                meta: assembled.snapshot,
+                pending: assembled.pending,
+              }, sessionId);
+              complete({ ...subscription, snapshot: assembled.snapshot });
+            } catch (error) {
+              failure = error as CommandError;
+              close("invalid_frame", 4002);
+            }
+            return;
+          }
+          if (bootstrapStart) return bootstrapGap();
           if (initial) {
             if (
               !validEvent(frame) ||
@@ -270,6 +392,7 @@ export class SessionSocket {
             hasPage ||= frame.event === "blocks.page";
             initial.snapshot = next.view;
             initial.sequence = frame.sequence;
+            eventOrder = frame.sequence;
             if (--remaining > 0) return;
             if (!hasPage) {
               failure = new CommandError(
@@ -279,14 +402,7 @@ export class SessionSocket {
               close("invalid_frame", 4002);
               return;
             }
-            settled = true;
-            phase = "subscribed";
-            this.ready = true;
-            this.stableSince = performance.now();
-            this.diagnostics.connected();
-            clearTimeout(opening);
-            this.subscription = initial;
-            resolve(initial);
+            complete(initial);
             return;
           }
           try {
@@ -296,20 +412,22 @@ export class SessionSocket {
             close("invalid_frame", 4002);
             return;
           }
+          clearTimeout(opening);
           phase = "initial_page";
           receivedSequence = initial.sequence;
           remaining = frame.initial_events;
           return;
         }
+        if (frame.sequence !== (receivedSequence ?? -1) + 1) {
+          failure = new CommandError("invalid_result", "Session frame sequence has a gap");
+          close("invalid_frame", 4002);
+          return;
+        }
+        receivedSequence = frame.sequence;
         if (frame.type === "result") this.settle(frame);
-        else if (frame.type === "event" && validEvent(frame)) {
-          if (
-            frame.session_id === sessionId &&
-            frame.subscription_id === initial?.subscription_id &&
-            frame.generation === initial.generation
-          )
-            receivedSequence = Math.max(receivedSequence ?? 0, frame.sequence);
-          this.handlers.event(frame);
+        else if (validEvent(frame) && frame.session_id === sessionId &&
+          frame.subscription_id === initial?.subscription_id && frame.generation === initial.generation) {
+          this.handlers.event({ ...frame, sequence: ++eventOrder }, decoded.textBytes, frame.sequence);
         } else close("invalid_frame", 4002);
       };
       socket.onerror = () => {
@@ -326,6 +444,8 @@ export class SessionSocket {
       };
       socket.onclose = ({ code }) => {
         clearTimeout(opening);
+        reader.reset();
+        writer.stop();
         const current = socket === this.socket;
         const at = closedAt ?? cursor();
         const intentional =
@@ -353,7 +473,6 @@ export class SessionSocket {
             buffered_bytes: socket.bufferedAmount,
             received_sequence: receivedSequence,
             applied_sequence: at.applied,
-            display_watermark: at.watermark,
           },
         };
         if (intentional)
@@ -367,6 +486,8 @@ export class SessionSocket {
         else this.diagnostics.failure("close", evidence);
         if (current) {
           this.socket = null;
+          this.writer = null;
+          this.reader = null;
           this.closeCurrent = undefined;
           this.ready = false;
         }
@@ -377,10 +498,17 @@ export class SessionSocket {
         if (!current) return;
         this.rejectPending();
         if (
+          attempt > 0 && query.history_lineage &&
+          (closeCause === "resync" || closeCause === "invalid_frame")
+        ) {
+          this.needsFreshPage = true;
+        } else if (
           settled &&
           performance.now() - this.stableSince >= STABLE_CONNECTION_MS
-        )
+        ) {
           this.attempts = 0;
+          this.needsFreshPage = false;
+        }
         if (this.continueAfterClose) this.continueAfterClose(!this.stopped);
         else if (!this.stopped && settled) this.scheduleRecovery();
       };
@@ -421,7 +549,9 @@ export class SessionSocket {
     mutation = false,
   ): Promise<T> {
     const socket = this.socket;
-    if (!this.ready || !socket || socket.readyState !== WebSocket.OPEN)
+    const writer = this.writer;
+    const reader = this.reader;
+    if (!this.ready || !writer || !reader || !socket || socket.readyState !== WebSocket.OPEN)
       return Promise.reject(
         new CommandError(
           "disconnected",
@@ -434,54 +564,65 @@ export class SessionSocket {
         new CommandError("limit_exceeded", "Too many pending commands", true),
       );
     const body = encodeCommand(method, params, requestId);
-    if (
-      new TextEncoder().encode(body).byteLength > MAX_FRAME ||
-      socket.bufferedAmount > MAX_FRAME
-    )
+    const limit = this.frameBytes?.();
+    if (limit === undefined && !fitsFrame(body, DEFAULT_APPLICATION_FRAME_BYTES))
       return Promise.reject(
-        new CommandError(
-          "limit_exceeded",
-          "Command exceeds the connection budget",
-        ),
+        new CommandError("limit_exceeded", "Command exceeds the connection budget"),
       );
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        const error = new CommandError(
-          "timed_out",
-          mutation
-            ? "Command outcome is unknown. Reconcile the receipt before trying again."
-            : "Command timed out",
-          true,
-          mutation,
-        );
-        reportDiagnostic("session_socket", method, error);
-        reject(error);
-      }, timeout);
-      const rejectReported = (error: Error) => {
-        reportDiagnostic("session_socket", method, error);
-        reject(error);
-      };
-      this.pending.set(requestId, {
+      const historyRead = method === "session.blocks" || method === "display.blocks";
+      const pending: Pending = {
         resolve,
-        reject: rejectReported,
-        timer,
+        reject: (error) => {
+          reportDiagnostic("session_socket", method, error);
+          reject(error);
+        },
         mutation,
-      });
-      try {
-        socket.send(body);
-      } catch {
-        this.pending.delete(requestId);
-        clearTimeout(timer);
-        reject(
-          new CommandError(
-            "disconnected",
-            "Command outcome is unknown; reconcile the receipt",
+      };
+      this.pending.set(requestId, pending);
+      void writer.send(body, limit).then(() => {
+        if (historyRead || this.pending.get(requestId) !== pending) return;
+        pending.cancelDeadline = reader.responseDeadline(timeout, () => {
+          this.pending.delete(requestId);
+          pending.reject(new CommandError(
+            "timed_out",
+            mutation
+              ? "Command outcome is unknown. Reconcile the receipt before trying again."
+              : "Command timed out",
             true,
             mutation,
-          ),
-        );
-      }
+          ));
+        });
+      }, () => {
+        if (this.pending.get(requestId) !== pending) return;
+        this.pending.delete(requestId);
+        pending.reject(new CommandError(
+          "disconnected",
+          "Connection lost while sending; reconcile the receipt",
+          true,
+          mutation,
+        ));
+      });
+    });
+  }
+
+  acknowledgeDisplay(applied: number): void {
+    const writer = this.writer;
+    if (!this.ready || !writer) return;
+    this.pendingPreviewAck = Math.max(this.pendingPreviewAck, applied);
+    if (this.sendingPreviewAck) return;
+    this.sendingPreviewAck = true;
+    const progress = this.pendingPreviewAck;
+    this.pendingPreviewAck = 0;
+    void writer.send(
+      encodeCommand("display.ack", { applied: progress }, crypto.randomUUID()),
+      this.frameBytes?.(),
+    ).then(() => {
+      if (this.writer !== writer || !this.ready) return;
+      this.sendingPreviewAck = false;
+      if (this.pendingPreviewAck) this.acknowledgeDisplay(this.pendingPreviewAck);
+    }, () => {
+      // Closing retires this connection's preview credits.
     });
   }
 
@@ -489,6 +630,7 @@ export class SessionSocket {
   stop(cause: "stop" | "selection_replaced" = "stop") {
     this.stopped = true;
     this.ready = false;
+    this.bootstrap = undefined;
     clearTimeout(this.retry);
     this.retry = undefined;
     this.closeCurrent?.(cause);
@@ -558,21 +700,13 @@ export class SessionSocket {
 
   private beginReplacement(cause: "resync" | "refresh") {
     if (cause === "refresh") this.waitForClose();
-    this.closeCurrent?.(cause);
+    this.closeCurrent?.(cause, cause === "resync" ? 4000 : undefined);
     this.rejectPending();
     this.setRecovery("recovering");
   }
 
   private scheduleRecovery() {
-    if (
-      this.stopped ||
-      this.retry !== undefined ||
-      this.attempts >= MAX_RECOVERY_ATTEMPTS
-    ) {
-      if (!this.stopped && this.attempts >= MAX_RECOVERY_ATTEMPTS)
-        this.setRecovery("failed");
-      return;
-    }
+    if (this.stopped || this.retry !== undefined) return;
     this.setRecovery("recovering");
     this.retry = setTimeout(
       () => {
@@ -592,7 +726,11 @@ export class SessionSocket {
       );
     this.attempts++;
     this.setRecovery("recovering");
-    const opening = this.start(sessionId, this.receivedBoundary()).then(
+    const resumeCursor = this.bootstrap?.cursor;
+    const query = resumeCursor
+      ? { history_lineage: this.bootstrap?.lineage }
+      : this.needsFreshPage ? {} : this.receivedBoundary();
+    const opening = this.start(sessionId, query).then(
       (subscription) => {
         if (this.stopped || !this.ready || this.subscription !== subscription)
           throw new CommandError(
@@ -613,7 +751,15 @@ export class SessionSocket {
     this.recovery = attempt;
     void attempt.catch((error) => {
       if (this.stopped) return;
-      if (mayRecover(error)) this.scheduleRecovery();
+      if (recoverBootstrap(error) && (this.bootstrap?.cursor || resumeCursor)) {
+        if (this.bootstrap?.cursor === resumeCursor) {
+          this.bootstrap = undefined;
+          this.needsFreshPage = true;
+        }
+        this.scheduleRecovery();
+      } else if (mayRecover(error) || (query.history_lineage && this.needsFreshPage &&
+        error instanceof CommandError && error.code === "invalid_result"))
+        this.scheduleRecovery();
       else
         this.setRecovery(
           error instanceof CommandError &&
@@ -629,7 +775,7 @@ export class SessionSocket {
     const pending = this.pending.get(frame.request_id);
     if (!pending) return;
     this.pending.delete(frame.request_id);
-    clearTimeout(pending.timer);
+    pending.cancelDeadline?.();
     if (frame.ok === true) pending.resolve(frame.data);
     else {
       pending.reject(
@@ -648,7 +794,7 @@ export class SessionSocket {
 
   private rejectPending() {
     for (const value of this.pending.values()) {
-      clearTimeout(value.timer);
+      value.cancelDeadline?.();
       const error = new CommandError(
         "disconnected",
         value.mutation
@@ -697,10 +843,8 @@ function subscriptionOf(
       "session_id: expected selected Session identity",
     ],
     [
-      Number.isSafeInteger(frame.initial_events) &&
-        frame.initial_events >= 1 &&
-        frame.initial_events <= 16,
-      "initial_events: expected safe integer from 1 to 16",
+      Number.isSafeInteger(frame.initial_events) && frame.initial_events >= 1,
+      "initial_events: expected a positive safe integer",
     ],
     [
       frame.meta?.session?.id === sessionId,
@@ -755,9 +899,7 @@ const EVENT_NAMES = {
   turn: true,
   tool: true,
   model_observation: true,
-  "display.batch": true,
-  "display.settled": true,
-  "display.fragment": true,
+  "display.dirty": true,
   "display.unavailable": true,
   "executions.updated": true,
   "statistics.updated": true,
@@ -778,6 +920,8 @@ const EVENT_NAMES = {
   "audit.available": true,
   "child.display.available": true,
   "child.display.unavailable": true,
+  "child.status": true,
+  "child.permission.updated": true,
   host_detached: true,
   host_connection: true,
   resync_required: true,

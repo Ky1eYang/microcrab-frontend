@@ -8,6 +8,72 @@ const frames: Record<string, unknown>[] = JSON.parse(
   ),
 ).fresh;
 
+test("an announced page and a history result can wait while exact receipts settle independently", async ({ page }) => {
+  const sockets: WebSocketRoute[] = [];
+  const commands: Record<string, any>[] = [];
+  const [bootstrap, initialPage] = frames;
+  await page.route("**/transport-recovery-fixture", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<!doctype html><title>Session recovery</title>",
+  }));
+  await page.routeWebSocket(/\/api\/v1\/sessions\/s1\/ws\?/, (socket) => {
+    sockets.push(socket);
+    socket.onMessage((raw) => commands.push(JSON.parse(String(raw))));
+  });
+  await page.clock.install();
+  await page.goto("/transport-recovery-fixture");
+  await page.evaluate(async () => {
+    const { SessionSocket } = await import("/src/client/socket/session.ts");
+    const socket = new SessionSocket((path) => new URL(path, location.origin + "/").href,
+      undefined, undefined, () => 1024 * 1024);
+    const activity: unknown[] = [];
+    Object.assign(window, { tracked: { socket, activity } });
+    void socket.open("s1", {}, {
+      event: (event, _, wireSequence) => activity.push([event.event, event.sequence, wireSequence]),
+      recovery: (status) => activity.push(status),
+    }).then((subscription) => {
+      activity.push(["attached", subscription.sequence]);
+      void socket.command("session.blocks", { after_message_id: "old-tail" }, 15_000, "read")
+        .then((result) => activity.push(["read", result]), (error) => activity.push(["read-failed", error.code]));
+      void socket.command("turn.queue", { operation_id: "exact-operation" }, 15_000, "mutation", true)
+        .then((result) => activity.push(["receipt", result]));
+    }, (error) => activity.push(["open-failed", error.code]));
+  });
+  await expect.poll(() => sockets.length).toBe(1);
+  const activity = () => page.evaluate(() => (window as any).tracked.activity);
+  const send = (frame: Record<string, unknown>) => sockets[0].send(JSON.stringify(frame));
+  expect(new URL(sockets[0].url()).searchParams.get("delivery_progress")).toBe("true");
+  await page.clock.runFor(50_000);
+  send({ v: 1, type: "subscription_pending", session_id: "s1" });
+  await page.clock.runFor(50_000);
+  expect(await activity()).toEqual([]);
+  send({ ...bootstrap, initial_events: 2 });
+  await page.clock.runFor(60_001);
+  expect(await activity()).toEqual([]);
+  send(initialPage);
+  await page.clock.runFor(60_001);
+  expect(commands).toHaveLength(0);
+  send({ ...initialPage, sequence: 2, event: "session.meta", data: {} });
+  await expect.poll(() => commands.map(({ request_id }) => request_id)).toEqual(["read", "mutation"]);
+  send({ ...initialPage, sequence: 3, event: "blocks.upsert", data: { ids: [], messages: [] } });
+  const receipt = { operation_id: "exact-operation", status: "accepted" };
+  send({ v: 1, type: "result", sequence: 4, request_id: "mutation", ok: true, data: receipt });
+  await expect.poll(activity).toEqual([["attached", 2], ["blocks.upsert", 3, 3], ["receipt", receipt]]);
+  await page.clock.runFor(15_001);
+  send({ ...initialPage, sequence: 5, event: "blocks.upsert", data: { ids: [], messages: [] } });
+  const readResult = { items: [{ id: "next-row" }] };
+  send({ v: 1, type: "result", sequence: 6, request_id: "read", ok: true, data: readResult });
+  await expect.poll(activity).toEqual([
+    ["attached", 2], ["blocks.upsert", 3, 3], ["receipt", receipt],
+    ["blocks.upsert", 4, 5], ["read", readResult],
+  ]);
+  expect(sockets).toHaveLength(1);
+  expect(commands.map(({ request_id, params }) => [request_id, params])).toEqual([
+    ["read", { after_message_id: "old-tail" }],
+    ["mutation", { operation_id: "exact-operation" }],
+  ]);
+});
+
 for (const finalFailure of ["busy", "forbidden"] as const) {
   test(`Session recovery deduplicates ${finalFailure} attempts and never resends commands`, async ({
     page,
@@ -42,8 +108,8 @@ for (const finalFailure of ["busy", "forbidden"] as const) {
       Math.random = () => 0;
       const socket = new SessionSocket(
         (path) => new URL(path, location.origin + "/").href,
-        () => ({ history_lineage: "lineage", display_watermark: 8 }),
-        () => ({ applied: 1, watermark: 8 }),
+        () => ({ history_lineage: "lineage" }),
+        () => ({ applied: 1 }),
       );
       const tracked = {
         socket,
@@ -53,7 +119,7 @@ for (const finalFailure of ["busy", "forbidden"] as const) {
       Object.assign(window, { tracked });
       await socket.open(
         "s1",
-        { display_watermark: 0 },
+        {},
         {
           event: () => {}, // The received frame below is deliberately not applied.
           recovery: (status) => tracked.statuses.push(status),
@@ -111,7 +177,7 @@ for (const finalFailure of ["busy", "forbidden"] as const) {
     await page.clock.runFor(500);
     await expect.poll(() => sockets.length).toBe(2);
     expect(Object.fromEntries(new URL(sockets[1].url()).searchParams)).toEqual({
-      display_watermark: "8",
+      protocol: "2",
       history_lineage: "lineage",
     });
     await page.evaluate(() => {
@@ -152,14 +218,17 @@ for (const finalFailure of ["busy", "forbidden"] as const) {
       await page.clock.runFor(delay);
       await expect.poll(() => sockets.length).toBe(attempt + 2);
     }
-    await expect
-      .poll(async () => (await state()).statuses)
-      .toEqual([
-        "recovering",
-        finalFailure === "busy" ? "failed" : "forbidden",
-      ]);
-    await page.clock.runFor(60_000);
-    expect(sockets).toHaveLength(count + 1);
+    if (finalFailure === "busy") {
+      await expect.poll(() => page.evaluate(
+        () => (window as any).tracked.socket.retry !== undefined,
+      )).toBe(true);
+      expect((await state()).statuses).toEqual(["recovering"]);
+    } else {
+      await expect.poll(async () => (await state()).statuses)
+        .toEqual(["recovering", "forbidden"]);
+      await page.clock.runFor(60_000);
+      expect(sockets).toHaveLength(count + 1);
+    }
     expect(
       commands.map(({ request_id, params }) => [
         request_id,
@@ -174,14 +243,11 @@ for (const finalFailure of ["busy", "forbidden"] as const) {
       cause: "no_local_close_request",
       received_sequence: 2,
       applied_sequence: 1,
-      display_watermark: 8,
       attempt: 0,
     });
     expect(JSON.stringify(diagnostics)).not.toContain("PEER TEXT");
     if (finalFailure === "busy") {
-      await page.evaluate(() => {
-        void (window as any).tracked.socket.refresh();
-      });
+      await page.clock.runFor(5_000);
       await expect.poll(() => sockets.length).toBe(count + 2);
       for (const frame of frames) sockets.at(-1)!.send(JSON.stringify(frame));
       await expect.poll(async () => (await state()).statuses.at(-1)).toBeNull();

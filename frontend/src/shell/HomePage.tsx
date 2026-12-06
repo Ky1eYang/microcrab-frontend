@@ -13,9 +13,6 @@ export function HomePage() {
     "apiBase",
     "resolvedLocale",
   ]);
-  const emit = (type: string, value?: unknown) => dispatch({ type, value });
-  // Leaving home (any route) must not leave the workspace menu or its
-  // backdrop open over the next page.
   const close = useRef(dispatch);
   close.current = dispatch;
   useEffect(
@@ -27,7 +24,7 @@ export function HomePage() {
   return (
     <div
       className="home-page-container"
-      onClick={() => state.showWorkspaceDropdown && emit("CloseDropdowns")}
+      onClick={() => state.showWorkspaceDropdown && dispatch({ type: "CloseDropdowns" })}
     >
       <div className="home-center-stage">
         <WorkspacePicker />

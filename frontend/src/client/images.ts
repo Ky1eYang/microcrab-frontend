@@ -37,8 +37,10 @@ export function messageImageUrl(
   )
     return inlineImage(value.media_type!, value.data);
   if (value.type !== "url" || typeof value.url !== "string") return;
-  const expected = `/api/v1/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(messageId)}/${partIndex}`;
-  if (value.url !== expected) return;
+  const prefix = `/api/v1/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(messageId)}/`;
+  if (!value.url.startsWith(prefix)) return;
+  const suffix = value.url.slice(prefix.length);
+  if (!/^\d+$/.test(suffix) || Number(suffix) < partIndex) return;
   try {
     const base = new URL(apiBase),
       url = new URL(value.url, base);

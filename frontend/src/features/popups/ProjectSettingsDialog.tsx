@@ -5,7 +5,7 @@ import { ReferencesSettings } from "./ReferencesSettings";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { useApp, useAppStore } from "../../state";
-import { Icon } from "../shared";
+import { Icon, agentLabel } from "../shared";
 import { trapFocus, useNarrowViewport } from "../../client/viewport";
 import { hostLocator, hostPreferenceScope } from "../../client/host-locators";
 import { hostReason, hostStatusLabel } from "./RemoteConnectDialog";
@@ -278,7 +278,7 @@ function AgentsPane({ projectId }: { projectId: string }) {
     const q = agentQuery.trim().toLowerCase();
     return (
       !q ||
-      `${agent.name} ${typeof agent.component === "string" ? agent.component + " " + componentLabel(agent.component) : ""}`
+      `${agent.name} ${agentLabel(agent.name)} ${typeof agent.component === "string" ? agent.component + " " + componentLabel(agent.component) : ""}`
         .toLowerCase()
         .includes(q)
     );
@@ -326,7 +326,7 @@ function AgentsPane({ projectId }: { projectId: string }) {
           return (
             <div className="project-agent-row" key={JSON.stringify([agent.name, agent.component])}>
               <div className="project-agent-main">
-                <span className="project-agent-name">{agent.name}</span>
+                <span className="project-agent-name">{agentLabel(agent.name)}</span>
                 <span className="project-agent-component monospace-text">
                   {component}
                 </span>
@@ -397,7 +397,8 @@ export function ProjectSettingsDialog() {
   const { state } = useApp();
   const store = useAppStore();
   const api = store.api;
-  const projectId = String(state.popup.projectId ?? "");
+  const projectId =
+    state.popup.type === "projectSettings" ? state.popup.projectId : "";
   const lifecycle = useRef({ api, generation: 0 });
   if (lifecycle.current.api !== api)
     lifecycle.current = { api, generation: lifecycle.current.generation + 1 };
@@ -414,7 +415,9 @@ export function ProjectSettingsDialog() {
 
 function ProjectSettingsDocument({ projectId }: { projectId: string }) {
   const { state, dispatch } = useApp();
-  const tab = TABS.find((candidate) => candidate === state.popup.tab) ?? "host";
+  const popupTab =
+    state.popup.type === "projectSettings" ? state.popup.tab : undefined;
+  const tab = TABS.find((candidate) => candidate === popupTab) ?? "host";
   const section = ownerSection(tab);
   const project = state.projects.find((item) => item.id === projectId);
   const dialog = useRef<HTMLDivElement>(null);

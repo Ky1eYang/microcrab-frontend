@@ -8,7 +8,8 @@ import type {
   SessionPermissionConfig,
   NativeModelSelection,
 } from "../../client/types";
-import { Icon } from "../shared";
+import { Icon, agentLabel } from "../shared";
+import { ModelCombobox } from "../ModelCombobox";
 import { Payload } from "../Payload";
 import {
   isRecord,
@@ -42,14 +43,16 @@ function dialogStatus(
 export function SessionPermissionsDialog() {
   const { state, dispatch } = useApp();
   const popup = state.popup;
-  const sessionId = popup.sessionId as string;
-  const requestId = popup.requestId as string;
+  const sessionId =
+    popup.type === "sessionPermissions" ? popup.sessionId : "";
+  const requestId =
+    popup.type === "sessionPermissions" ? popup.requestId : "";
   const [policy, setPolicy] = useState<PolicySnapshot | null>(null);
   const [draft, setDraft] = useState<SessionPermissionConfig | null>(null);
   const [mode, setMode] = useState("");
   const [tab, setTab] = useState<Tab>("tools");
   const [toolQuery, setToolQuery] = useState("");
-  const [reviewQuery, setReviewQuery] = useState("");
+  const [expandedTool, setExpandedTool] = useState<{ mode: string; name: string }>();
   const [advanced, setAdvanced] = useState(false);
   const [json, setJson] = useState("");
   const [pending, setPending] = useState<"load" | "save" | null>(null);
@@ -72,6 +75,7 @@ export function SessionPermissionsDialog() {
   const stale = state.sessionId !== sessionId;
   const readonly =
     stale || !selected || !!selected.parentID || !!selected.archived;
+  const editingDisabled = busy || readonly;
   const canSave =
     state.capabilities?.methods.includes("permission.set") === true;
   const fail = (kind: ErrorKind | null, detail = "") => {
@@ -125,7 +129,10 @@ export function SessionPermissionsDialog() {
         : null;
     const key = (event: KeyboardEvent) => {
       if (event.key === "Tab") trapFocus(dialog.current, event);
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !(event.target instanceof HTMLElement && event.target.matches('[role="combobox"][aria-expanded="true"]'))
+      ) {
         event.preventDefault();
         event.stopPropagation();
         dispatch({ type: "DismissPopup" });
@@ -233,6 +240,14 @@ export function SessionPermissionsDialog() {
           .toLowerCase()
           .includes(toolSearch),
     ) ?? [];
+  if (
+    expandedTool &&
+    (tab !== "tools" ||
+      expandedTool.mode !== mode ||
+      !filteredTools.some((tool) => tool.name === expandedTool.name))
+  ) {
+    setExpandedTool(undefined);
+  }
   // API admission validates selector uniqueness and compiled facts. Keep the
   // exact Server rows independent of the editable draft.
   const policyFacts = useMemo(
@@ -354,7 +369,7 @@ export function SessionPermissionsDialog() {
             </p>
           )}
           {policy && draft && (
-            <fieldset disabled={busy || readonly} className="perm-fieldset">
+            <div className="perm-fieldset">
               {tab === "tools" ? (
                 <section
                   role="tabpanel"
@@ -387,6 +402,7 @@ export function SessionPermissionsDialog() {
                             className="perm-mode"
                             data-testid="session-permission-mode"
                             data-mode={item.name}
+                            disabled={editingDisabled}
                             aria-selected={mode === item.name}
                             aria-controls="session-permission-tool-list"
                             tabIndex={
@@ -397,7 +413,7 @@ export function SessionPermissionsDialog() {
                             }
                             onClick={() => setMode(item.name)}
                           >
-                            {inventory.agent} · {item.name}
+                            {agentLabel(inventory.agent)} · {item.name}
                             {item.current && (
                               <span className="perm-mode-current">
                                 {` · ${t("sessionPermissions.current")}`}
@@ -419,7 +435,7 @@ export function SessionPermissionsDialog() {
                           {currentMode.owners
                             .map(
                               (owner) =>
-                                `${owner.controller}@${owner.revision} · ${owner.agent}/${owner.mode}`,
+                                `${owner.controller}@${owner.revision} · ${agentLabel(owner.agent)}/${owner.mode}`,
                             )
                             .join("; ")}
                         </p>
@@ -442,6 +458,7 @@ export function SessionPermissionsDialog() {
                           placeholder={t("sessionPermissions.searchTools")}
                           aria-label={t("sessionPermissions.searchTools")}
                           value={toolQuery}
+                          disabled={editingDisabled}
                           onChange={(e) => setToolQuery(e.target.value)}
                         />
                       )}
@@ -475,7 +492,11 @@ export function SessionPermissionsDialog() {
                             tool.name,
                           );
                           const fact = policyFacts.get(tool.name);
-                          const selectId = `${uid}-tool-${tool.name}`;
+                          const factLabel = fact
+                            ? t(`sessionPermissions.${fact.kind === "static" ? fact.action : fact.kind}`)
+                            : t("sessionPermissions.noConfigured");
+                          const bodyId = `${uid}-tool-${tool.name}`;
+                          const expanded = expandedTool?.name === tool.name;
                           return (
                             <div
                               className="perm-tool-row"
@@ -483,13 +504,29 @@ export function SessionPermissionsDialog() {
                               data-tool={tool.name}
                               key={tool.name}
                             >
-                              <div className="perm-tool-info">
-                                <label
-                                  className="perm-tool-name"
-                                  htmlFor={selectId}
-                                >
-                                  {tool.name}
-                                </label>
+                              <button
+                                type="button"
+                                className="perm-tool-header"
+                                data-testid="session-permission-tool-toggle"
+                                aria-expanded={expanded}
+                                aria-controls={bodyId}
+                                onClick={() => setExpandedTool(expanded ? undefined : { mode, name: tool.name })}
+                              >
+                                <Icon name="chevron" size={14} aria-hidden="true" />
+                                <span className="perm-tool-name">{tool.name}</span>
+                                <span className="perm-tool-policy">{factLabel}</span>
+                              </button>
+                              <div
+                                id={bodyId}
+                                className="perm-tool-body"
+                                data-testid="session-permission-tool-body"
+                                hidden={!expanded}
+                                tabIndex={expanded ? 0 : undefined}
+                                role="group"
+                                aria-label={tool.name}
+                              >
+                                {expanded && <>
+                                <div className="perm-tool-info">
                                 {tool.description && (
                                   <p className="perm-tool-desc">
                                     {tool.description}
@@ -509,9 +546,7 @@ export function SessionPermissionsDialog() {
                                           : "sessionPermissions.compiledPreview",
                                       )}
                                       {t("common.fieldSep")}
-                                      {t(
-                                        `sessionPermissions.${fact.kind === "static" ? fact.action : fact.kind}`,
-                                      )}
+                                      {factLabel}
                                       {fact.kind !== "static" && (
                                         <Payload
                                           value={fact}
@@ -523,8 +558,7 @@ export function SessionPermissionsDialog() {
                                 </ul>
                               </div>
                               <select
-                                id={selectId}
-                                disabled={advanced}
+                                disabled={editingDisabled || advanced}
                                 className="settings-input perm-select"
                                 aria-label={t("sessionPermissions.toolAction", {
                                   tool: tool.name,
@@ -554,6 +588,8 @@ export function SessionPermissionsDialog() {
                                   ),
                                 )}
                               </select>
+                                </>}
+                              </div>
                             </div>
                           );
                         })}
@@ -571,7 +607,7 @@ export function SessionPermissionsDialog() {
                       id={`${uid}-initialization`}
                       className="settings-input"
                       data-testid="session-permission-initialization"
-                      disabled={advanced}
+                      disabled={editingDisabled || advanced}
                       value={draft.initialization}
                       onChange={(event) =>
                         change({
@@ -604,7 +640,7 @@ export function SessionPermissionsDialog() {
                       className="ghost-btn"
                       data-testid="session-permission-reset"
                       aria-describedby={`${uid}-reset-scope`}
-                      disabled={!inventory || advanced}
+                      disabled={editingDisabled || !inventory || advanced}
                       onClick={() => change(resetSimpleRules(draft, inventory))}
                     >
                       {t("sessionPermissions.reset")}
@@ -614,6 +650,7 @@ export function SessionPermissionsDialog() {
                       className="ghost-btn"
                       data-testid="session-permission-advanced"
                       aria-expanded={advanced}
+                      disabled={editingDisabled}
                       aria-controls={advancedId}
                       onClick={() => {
                         if (advanced && !commitAdvanced()) return;
@@ -651,6 +688,7 @@ export function SessionPermissionsDialog() {
                           ref={jsonRef}
                           className="settings-textarea monospace-text perm-json"
                           rows={12}
+                          disabled={editingDisabled}
                           spellCheck={false}
                           aria-label={t("sessionPermissions.advanced")}
                           aria-invalid={errorKind === "invalidJson"}
@@ -679,6 +717,7 @@ export function SessionPermissionsDialog() {
                     <input
                       id="session-permission-review-enabled"
                       type="checkbox"
+                      disabled={editingDisabled}
                       checked={draft.review}
                       onChange={(event) =>
                         change({ ...draft, review: event.target.checked })
@@ -698,66 +737,25 @@ export function SessionPermissionsDialog() {
                     >
                       {t("sessionPermissions.reviewModel")}
                     </label>
-                    {(choices.length > 5 || reviewQuery.length > 0) && (
-                      <input
-                        type="search"
-                        className="settings-input"
-                        placeholder={t("settingsUX.searchModels")}
-                        aria-label={t("settingsUX.searchModels")}
-                        value={reviewQuery}
-                        onChange={(event) => setReviewQuery(event.target.value)}
-                      />
-                    )}
-                    {!!reviewQuery.trim() &&
-                      !choices.some((item) =>
-                        item.label
-                          .toLowerCase()
-                          .includes(reviewQuery.trim().toLowerCase()),
-                      ) && (
-                        <p className="perm-help" role="status">
-                          {t("uiPolish.noMatches")}
-                        </p>
-                      )}
-                    <select
-                      id="session-permission-review-model"
-                      className="settings-input"
-                      value={selectedModel}
-                      aria-describedby="session-permission-model-help"
-                      onChange={(event) =>
-                        change({
-                          ...draft,
-                          review_model:
-                            choices.find(
-                              (item) => item.key === event.target.value,
-                            )?.value ?? null,
-                        })
+                    <ModelCombobox
+                      inputId="session-permission-review-model"
+                      describedBy="session-permission-model-help"
+                      label={t("sessionPermissions.reviewModel")}
+                      models={choices}
+                      value={draft.review_model ?? null}
+                      allowInherit={false}
+                      allowCurrent
+                      nullLabel={t("sessionPermissions.followMain")}
+                      disabled={busy || readonly}
+                      recentScope={
+                        state.authSession?.principal?.owner
+                          ? JSON.stringify([state.apiBase, state.authSession.principal.owner])
+                          : undefined
                       }
-                    >
-                      <option value="">
-                        {t("sessionPermissions.followMain")}
-                      </option>
-                      {unmatchedModel && (
-                        <option value={selectedModel}>
-                          {t("sessionPermissions.unavailableModel", {
-                            model: `${draft.review_model?.provider_id} / ${draft.review_model?.model}${draft.review_model?.variant ? ` / ${draft.review_model.variant}` : ""}`,
-                          })}
-                        </option>
-                      )}
-                      {choices
-                        .filter(
-                          (item) =>
-                            item.key === selectedModel ||
-                            !reviewQuery.trim() ||
-                            item.label
-                              .toLowerCase()
-                              .includes(reviewQuery.trim().toLowerCase()),
-                        )
-                        .map((item) => (
-                          <option key={item.key} value={item.key}>
-                            {item.label}
-                          </option>
-                        ))}
-                    </select>
+                      onChange={(value) =>
+                        change({ ...draft, review_model: value ?? null })
+                      }
+                    />
                     <p
                       className="perm-help"
                       id="session-permission-model-help"
@@ -772,7 +770,7 @@ export function SessionPermissionsDialog() {
                   </div>
                 </section>
               )}
-            </fieldset>
+            </div>
           )}
         </div>
         <footer className="perm-dialog-footer">

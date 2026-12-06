@@ -184,23 +184,32 @@ export function selectedAttempt(
     reversed[0]
   );
 }
-const statusText: Record<string, string> = {
-  missing: "未找到历史请求证据",
-  pending: "请求审计尚未持久提交",
-  omitted: "此请求的发送证据已省略",
-  unchanged: "发送请求与基线一致，无变动",
-  available: "发送请求证据可用",
-};
+function auditStatusText(status: string): string {
+  switch (status) {
+    case "missing":
+      return t("requestAudit.status.missing");
+    case "pending":
+      return t("requestAudit.status.pending");
+    case "omitted":
+      return t("requestAudit.status.omitted");
+    case "unchanged":
+      return t("requestAudit.status.unchanged");
+    case "available":
+      return t("requestAudit.status.available");
+    default:
+      return status;
+  }
+}
 function displayDelta(value: unknown): unknown {
   if (typeof value !== "string") return value;
   return value.replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n/, "");
 }
 const tokenFields = [
-  ["input_tokens", "输入"],
-  ["cache_read_tokens", "缓存读取"],
-  ["cache_write_tokens", "缓存写入"],
-  ["output_tokens", "输出"],
-  ["total_tokens", "总计"],
+  ["input_tokens", "requestAudit.token.input"],
+  ["cache_read_tokens", "requestAudit.token.cacheRead"],
+  ["cache_write_tokens", "requestAudit.token.cacheWrite"],
+  ["output_tokens", "requestAudit.token.output"],
+  ["total_tokens", "requestAudit.token.total"],
 ] as const;
 function tokenChange(attempt: AuditAttempt | undefined, field: string) {
   // Provider-reported per-request usage is authoritative; never estimate from text.
@@ -436,7 +445,7 @@ export function RequestAudit({
         .then((result: AuditResponse | undefined) => {
           if (!isCurrent()) return;
           if (!result || !Array.isArray(result.attempts)) {
-            setError("无法读取请求审计，请重试");
+            setError(t("requestAudit.error.loadFailed"));
             setLoading(false);
             return;
           }
@@ -447,7 +456,7 @@ export function RequestAudit({
         .catch((err: unknown) => {
           if (!isCurrent()) return;
           if (isAncestryBudgetError(err) && retryIndex < delays.length) {
-            setError("正在后台验证历史检查点链，稍后自动重试…");
+            setError(t("requestAudit.verifyingCheckpoints"));
             timer = setTimeout(() => attemptLoad(retryIndex + 1), delays[retryIndex]);
             return;
           }
@@ -570,23 +579,23 @@ export function RequestAudit({
     response?.legacy_unlinked_attempt ??
     (legacyAttempt?.key === key ? legacyAttempt.value : undefined);
   if (!selector)
-    return <p role="status">此历史消息没有持久位置映射，无法可靠定位请求。</p>;
+    return <p role="status">{t("requestAudit.error.noDurablePosition")}</p>;
   if (authoredArguments) {
     const authored = response?.authored_tool_arguments;
     const fallback = block.tool?.input;
     const historicalProjection = toolReferenceProjection(fallback, block.tool?.presentation, "arguments");
     return (
       <>
-        {loading && !response && <p role="status">正在读取工具调用参数…</p>}
+        {loading && !response && <p role="status">{t("requestAudit.loading.toolArgs")}</p>}
         {error && <p role="alert">{error}</p>}
         {authored === undefined && historicalProjection?.synthetic && (
-          <p role="status">这条历史只保留了内部来源摘要，原始参数未留存。</p>
+          <p role="status">{t("requestAudit.syntheticOnlyArgs")}</p>
         )}
         <Payload
           variant="trajectory"
           value={authored ?? (historicalProjection?.synthetic ? undefined : fallback)}
           fillBody
-          empty="未记录原始参数"
+          empty={t("requestAudit.empty.rawArgs")}
         />
       </>
     );
@@ -601,24 +610,20 @@ export function RequestAudit({
   );
   const evidence = (
     <>
-      {loading && !response && <p role="status">正在读取持久请求证据…</p>}
+      {loading && !response && <p role="status">{t("requestAudit.loading.evidence")}</p>}
       {error && <p role="alert">{error}</p>}
       {response && (
         <>
           {schema && wireSchema === undefined && value !== undefined ? (
-            <p role="status">来源：会话冻结的工具定义；不是提供商请求正文。</p>
+            <p role="status">{t("requestAudit.source.frozenTools")}</p>
           ) : legacyRequest && metadata ? (
-            <p role="status">
-              仅保留旧版调用元数据；未记录历史请求关联或正文。
-            </p>
+            <p role="status">{t("requestAudit.legacyMetadataOnly")}</p>
           ) : (
             response.status !== "available" && (
-              <p role="status">
-                {statusText[response.status] ?? response.status}
-              </p>
+              <p role="status">{auditStatusText(response.status)}</p>
             )
           )}
-          {response.incomplete_tail && <p>审计尾部尚未完整提交。</p>}
+          {response.incomplete_tail && <p>{t("requestAudit.incompleteTail")}</p>}
           {(attempt || legacy !== undefined) && !metadata && (
             <>
               <Payload
@@ -629,8 +634,10 @@ export function RequestAudit({
                 projection={!schema && typeof value === "string" && value !== attempt?.delta ? { display: value } : undefined}
                 empty={
                   schema
-                    ? "此历史请求未记录该工具 Schema"
-                    : (statusText[attempt?.status ?? ""] ?? "无请求增量")
+                    ? t("requestAudit.empty.schemaMissing")
+                    : attempt?.status
+                      ? auditStatusText(attempt.status)
+                      : t("requestAudit.empty.noDelta")
                 }
                 testid={
                   schema ? "historical-tool-schema" : "historical-request-diff"
@@ -663,21 +670,24 @@ export function RequestAudit({
         <>
           <section
             className="request-audit-tokens"
-            aria-label="Token 增量"
+            aria-label={t("requestAudit.section.tokenDelta")}
             data-testid="request-token-delta"
           >
-            <h3>Token 增量</h3>
+            <h3>{t("requestAudit.section.tokenDelta")}</h3>
             <dl>
-              {tokenFields.map(([field, label]) => (
+              {tokenFields.map(([field, labelKey]) => (
                 <div key={field}>
-                  <dt>{label}</dt>
+                  <dt>{t(labelKey)}</dt>
                   <dd data-token={field}>{tokenChange(attempt, field)}</dd>
                 </div>
               ))}
             </dl>
           </section>
-          <section className="request-audit-diff" aria-label="请求内容增量">
-            <h3>请求内容增量</h3>
+          <section
+            className="request-audit-diff"
+            aria-label={t("requestAudit.section.contentDelta")}
+          >
+            <h3>{t("requestAudit.section.contentDelta")}</h3>
             {evidence}
           </section>
         </>
@@ -685,16 +695,16 @@ export function RequestAudit({
         <>
           {metadata && block.tool && (
             <label>
-              请求范围{" "}
+              {t("requestAudit.scope.label")}{" "}
               <select
-                aria-label="请求范围"
+                aria-label={t("requestAudit.scope.label")}
                 value={metadataSchema ? "schema" : "delta"}
                 onChange={(event) =>
                   setMetadataSchema(event.target.value === "schema")
                 }
               >
-                <option value="delta">包含工具结果的请求</option>
-                <option value="schema">产生工具调用的请求</option>
+                <option value="delta">{t("requestAudit.scope.delta")}</option>
+                <option value="schema">{t("requestAudit.scope.schema")}</option>
               </select>
             </label>
           )}
@@ -706,20 +716,20 @@ export function RequestAudit({
           {metadata && !attempt && legacyRequest && (
             <div className="request-audit-metadata-body">
               <dl>
-                <dt>调用 ID</dt>
+                <dt>{t("requestAudit.meta.callId")}</dt>
                 <dd>{legacyRequest.call_id}</dd>
-                <dt>位置</dt>
+                <dt>{t("requestAudit.meta.position")}</dt>
                 <dd>
                   {legacyRequest.epoch}/{legacyRequest.turn ?? "-"}/
                   {legacyRequest.round ?? "-"}
                 </dd>
-                <dt>请求结果</dt>
+                <dt>{t("requestAudit.meta.outcome")}</dt>
                 <dd>
                   {legacyRequest.completion === "succeeded"
-                    ? "成功"
+                    ? t("requestAudit.meta.succeeded")
                     : legacyRequest.completion === "failed"
-                      ? "失败"
-                      : "未确认"}
+                      ? t("requestAudit.meta.failed")
+                      : t("requestAudit.meta.unconfirmed")}
                 </dd>
               </dl>
             </div>
@@ -727,36 +737,48 @@ export function RequestAudit({
           {metadata && attempt && (
             <div key={key} className="request-audit-metadata-body">
               <dl>
-                <dt>请求 ID</dt>
+                <dt>{t("requestAudit.meta.requestId")}</dt>
                 <dd>{auditLabel(attempt.request_hash)}</dd>
-                <dt>调用 ID</dt>
-                <dd>{attempt.call_id ?? "未记录"}</dd>
-                <dt>上一次请求 ID</dt>
-                <dd>{attempt.parent_request ? auditLabel(attempt.parent_request) : "无"}</dd>
-                <dt>基线 ID</dt>
-                <dd>{attempt.base_request ? auditLabel(attempt.base_request) : "无兼容基线"}</dd>
-                <dt>历史</dt>
-                <dd>{attempt.history_head ? auditLabel(attempt.history_head) : "未记录"}</dd>
-                <dt>位置</dt>
+                <dt>{t("requestAudit.meta.callId")}</dt>
+                <dd>{attempt.call_id ?? t("requestAudit.meta.notRecorded")}</dd>
+                <dt>{t("requestAudit.meta.parentRequestId")}</dt>
+                <dd>
+                  {attempt.parent_request
+                    ? auditLabel(attempt.parent_request)
+                    : t("requestAudit.meta.none")}
+                </dd>
+                <dt>{t("requestAudit.meta.baseRequestId")}</dt>
+                <dd>
+                  {attempt.base_request
+                    ? auditLabel(attempt.base_request)
+                    : t("requestAudit.meta.noCompatibleBaseline")}
+                </dd>
+                <dt>{t("requestAudit.meta.history")}</dt>
+                <dd>
+                  {attempt.history_head
+                    ? auditLabel(attempt.history_head)
+                    : t("requestAudit.meta.notRecorded")}
+                </dd>
+                <dt>{t("requestAudit.meta.position")}</dt>
                 <dd>
                   {attempt.epoch}/{attempt.turn ?? "-"}/{attempt.round ?? "-"}
                 </dd>
-                <dt>状态</dt>
-                <dd>{statusText[attempt.status] ?? attempt.status}</dd>
-                <dt>请求结果</dt>
+                <dt>{t("requestAudit.meta.status")}</dt>
+                <dd>{auditStatusText(attempt.status)}</dd>
+                <dt>{t("requestAudit.meta.outcome")}</dt>
                 <dd>
                   {attempt.completion === "succeeded"
-                    ? "成功"
+                    ? t("requestAudit.meta.succeeded")
                     : attempt.completion === "failed"
-                      ? "失败"
-                      : "尚无结果"}
+                      ? t("requestAudit.meta.failed")
+                      : t("requestAudit.meta.noOutcomeYet")}
                 </dd>
-                <dt>来源</dt>
-                <dd>{attempt.source ?? "未记录"}</dd>
-                <dt>助手</dt>
-                <dd>{attempt.subagent ?? "主会话"}</dd>
-                <dt>提交序号</dt>
-                <dd>{attempt.sequence ?? "未记录"}</dd>
+                <dt>{t("requestAudit.meta.source")}</dt>
+                <dd>{attempt.source ?? t("requestAudit.meta.notRecorded")}</dd>
+                <dt>{t("requestAudit.meta.assistant")}</dt>
+                <dd>{attempt.subagent ?? t("requestAudit.meta.mainSession")}</dd>
+                <dt>{t("requestAudit.meta.commitSequence")}</dt>
+                <dd>{attempt.sequence ?? t("requestAudit.meta.notRecorded")}</dd>
               </dl>
               <details>
                 <summary>{t("references.exactEvidence")} · {t("references.auditIdentities")}</summary>

@@ -6,6 +6,7 @@ import type { SessionView } from "../../../client/types";
 import { t } from "../../../i18n";
 import "../../../styles/recent-sessions.css";
 import { Icon } from "../../../shell/Icon";
+import { SegmentedControl } from "../../../ui/SegmentedControl";
 import { referenceLabels } from "../../referenceLabels";
 import {
   readRecentScope,
@@ -54,14 +55,7 @@ export function RecentSessions() {
     projectName(state.draftWorkspace.projectId) ??
     workspaceLabel(state.draftWorkspace);
   const scopeLabel = scope === "all" ? t("home.recent.scopeAll") : current;
-  if (!recentSessions(state.sessions, "all", state.draftWorkspace, 1).length)
-    return null;
   const open = (session: SessionView) => {
-    if (session.reachable === false)
-      dispatch({
-        type: "WarnUnreachableWorkspace",
-        value: session.directory || session.title || session.id,
-      });
     dispatch({ type: "Attach", value: session.id });
   };
   return (
@@ -81,27 +75,16 @@ export function RecentSessions() {
             {scopeLabel}
           </span>
         </h2>
-        <div
+        <SegmentedControl
           className="recent-sessions-switch"
-          role="group"
-          aria-label={t("home.recent.title")}
-        >
-          {(["current", "all"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              data-testid={`recent-scope-${value}`}
-              aria-pressed={scope === value}
-              onClick={() => choose(value)}
-            >
-              {t(
-                value === "current"
-                  ? "home.recent.scopeCurrent"
-                  : "home.recent.scopeAll",
-              )}
-            </button>
-          ))}
-        </div>
+          label={t("home.recent.title")}
+          value={scope}
+          onChange={choose}
+          options={[
+            { value: "current", label: t("home.recent.scopeCurrent"), testId: "recent-scope-current" },
+            { value: "all", label: t("home.recent.scopeAll"), testId: "recent-scope-all" },
+          ]}
+        />
       </div>
       {items.length ? (
         <ul className="recent-sessions-grid">
@@ -176,15 +159,7 @@ export function RecentSessions() {
           className="recent-sessions-empty"
           data-testid="recent-sessions-empty"
         >
-          <p>{t("home.recent.empty")}</p>
-          <button
-            type="button"
-            className="ghost-btn"
-            data-testid="recent-view-all"
-            onClick={() => choose("all")}
-          >
-            {t("home.recent.viewAll")}
-          </button>
+          <p>{t(scope === "all" ? "home.recent.emptyAll" : "home.recent.empty")}</p>
         </div>
       )}
     </section>

@@ -28,6 +28,7 @@ import {
 } from "../client/viewport";
 import { requestDocumentLeave } from "../client/document-leave";
 import { sessionTabPlugins, selectedSessionPlugin } from "./session-tabs";
+import { isPluginSettingsLocation } from "../client/plugin-settings-location";
 
 /** Generic runtime view host; plugin business semantics stay inside the component. */
 export function PluginSurface({
@@ -54,6 +55,8 @@ export function PluginSurface({
     "authSession",
     "page",
     "pluginWorkspace",
+    "viewMode",
+    "popup",
   ]);
   const ready = plugins.isReadyFor(state.sessionId);
   const settingsMount =
@@ -63,7 +66,7 @@ export function PluginSurface({
     ready &&
     requestedVisible &&
     (settingsMount
-      ? state.page === "plugins" && !state.pluginWorkspace
+      ? isPluginSettingsLocation(state)
       : target === "expanded-page"
         ? state.page === "plugin" ||
           state.pluginWorkspace?.pluginId === pluginId
@@ -172,7 +175,7 @@ export function PluginSurface({
         )}
       </div>
     );
-  const manage = (
+  const manage = target === "expanded-page" && (
     <button
       type="button"
       className="ghost-btn"
@@ -228,11 +231,7 @@ export function PluginSurface({
     const childOpen =
       snapshot.popup.type === "subagentDetail" &&
       snapshot.popup.parentId === snapshot.sessionId;
-    if (
-      target === "setting-page" ||
-      descriptor.surface_id.startsWith("setting-page:")
-    )
-      return snapshot.page === "plugins" && !snapshot.pluginWorkspace;
+    if (settingsMount) return isPluginSettingsLocation(snapshot);
     if (target === "sidebar")
       return (
         snapshot.page === "conversation" &&
@@ -724,16 +723,6 @@ export function PluginSidebar({ children }: { children?: ReactNode }) {
           )}
         </div>
         <div className="client-plugin-toolbar-actions">
-          <button
-            type="button"
-            className="ghost-btn client-plugin-icon-button"
-            data-testid="plugins-manage"
-            aria-label={t("plugins.manage")}
-            title={t("plugins.manage")}
-            onClick={() => void dispatch({ type: "OpenPlugins" })}
-          >
-            <Icon name="settings" aria-hidden="true" />
-          </button>
           {active?.manifest.targets.includes("expanded-page") && (
             <button
               type="button"

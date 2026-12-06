@@ -3,7 +3,7 @@ import { nativeBackend, nativeSnapshot } from "./native-fixture";
 import { connectHostUI } from "./host-fixture";
 import { CLIENT_TOOL_DEFINITIONS } from "../src/client/client-tools";
 import type { ClientBinding } from "../src/client/client-tool-controller";
-import type { NativeSnapshot, PermissionRequest } from "../src/client/types";
+import type { PermissionRequest } from "../src/client/types";
 
 test("NewChat clears a pending attach and permits reattaching the same session", async ({
   page,
@@ -414,18 +414,18 @@ test("same-session resync still drains a queued canonical refresh", async ({
  * identity rather than the connection-global value. */
 async function heldResync(
   backend: Awaited<ReturnType<typeof nativeBackend>>,
-  pending: { socket: unknown }[],
+  pending: { socket: unknown; sessionId: string }[],
   sessionId = "s1",
 ) {
   const before = pending.length;
   await sendResync(backend, pending, sessionId);
   await expect.poll(() => pending.length).toBe(before + 1);
-  return pending[before];
+  return pending[before]!;
 }
 
 async function sendResync(
   backend: Awaited<ReturnType<typeof nativeBackend>>,
-  pending: { socket: unknown }[],
+  pending: { socket: unknown; sessionId: string }[],
   sessionId: string,
 ) {
   const committed = [...backend.sessionSockets]

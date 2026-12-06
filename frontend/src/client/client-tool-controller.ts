@@ -91,6 +91,53 @@ export class ClientToolController {
     this.bufferSession = null;
     for (const item of buffered) this.receive(item.kind, item.call);
   }
+  reconcileSnapshot(incoming: ClientBinding) {
+    if (!this.binding) return;
+    const mergeCalls = (
+      current: readonly ClientInvocation[],
+      next: readonly ClientInvocation[],
+    ) => {
+      const records = new Map(
+        current.map((call) => [call.invocation_id, call]),
+      );
+      for (const call of next) {
+        const prior = records.get(call.invocation_id);
+        if (
+          prior &&
+          ((!unsettled(prior) && unsettled(call)) ||
+            (prior.status === "paused" && call.status === "pending"))
+        )
+          continue;
+        records.set(call.invocation_id, call);
+      }
+      return [...records.values()];
+    };
+    const mergedCalls = mergeCalls(this.binding.calls, incoming.calls ?? []);
+    const callById = new Map(
+      mergedCalls.map((call) => [call.invocation_id, call]),
+    );
+    const mergedPending = mergeCalls(
+      this.binding.pending,
+      incoming.pending ?? [],
+    ).filter((call) => {
+      const latest = callById.get(call.invocation_id);
+      return latest ? unsettled(latest) : unsettled(call);
+    });
+    this.binding.calls = mergedCalls;
+    this.binding.pending = mergedPending;
+    this.binding.calls_truncated =
+      !!incoming.calls_truncated &&
+      mergedCalls.length < (incoming.total_calls ?? Infinity);
+    this.binding.pending_truncated = !!incoming.pending_truncated;
+    for (const call of mergedPending) {
+      if (
+        ["ask_user_question", "request_secret"].includes(call.tool) &&
+        call.interaction &&
+        this.canInteract
+      )
+        void this.prepareQuestion(call).catch(this.report);
+    }
+  }
   get canInteract() {
     return (
       !!this.binding &&

@@ -4,7 +4,12 @@ import type {
   NativeModelCatalog,
   DraftWorkspace,
   SessionView,
+  SessionViewMode,
 } from "../client/types";
+import {
+  parseDashboardPath,
+  type DashboardLocation,
+} from "../client/dashboard-route";
 import { t } from "../i18n";
 import { createTranscript } from "../client/projector";
 import { resolveApiBase } from "../client/api";
@@ -15,6 +20,10 @@ export function initialState(): AppState {
   return {
     connection: "disconnected",
     page: "home",
+    dashboardTab: "dashboard",
+    dashboardSubTab: "overview",
+    consoleSettingsSection: "providers",
+    accountPreferences: null,
     sessionId: null,
     sessionAttachingId: null,
     sessions: [],
@@ -22,6 +31,7 @@ export function initialState(): AppState {
     transcript: createTranscript(),
     composer: "",
     composerImages: [],
+    imageRetryEpoch: 0,
     statistics: null,
     roundLimitRequests: [],
     imageIntakePending: false,
@@ -81,6 +91,7 @@ export function initialState(): AppState {
     },
     showWorkspaceDropdown: false,
     menuProject: null,
+    pendingSessionCreation: null,
     isCreatingSession: false,
     viewMode: "chat",
     showRunningToolsMenu: false,
@@ -202,18 +213,13 @@ export function visibleSessions(value: AppState | SessionView[], filter = "") {
 export function activeSession(state: AppState) {
   return state.sessions.find((s) => s.id === state.sessionId);
 }
-export function isBusy(state: AppState) {
-  return (
-    state.compactInflight ||
-    state.isCreatingSession ||
-    state.transcript.sessionStatus === "busy"
-  );
-}
 export interface AppRoute {
   page: string;
   sessionId: string | null;
   parentId?: string | null;
   pluginId?: string | null;
+  viewMode?: SessionViewMode;
+  dashboard?: DashboardLocation;
 }
 const decodeSegment = (value: string) => {
   try {
@@ -232,16 +238,18 @@ export function parseLocation(pathname: string, hash: string): AppRoute {
   const clean = (s: string) => s.replace(/^#?\/?|\/$/g, "");
   const pathPart = clean(pathname);
   const hashPart = clean(hash);
-  if (
-    pathPart === "dashboard" ||
-    hashPart === "dashboard" ||
-    pathPart === "admin" ||
-    hashPart === "admin"
-  ) {
-    return { page: "dashboard", sessionId: null };
+  const dashboard = parseDashboardPath(hashPart) ?? parseDashboardPath(pathPart);
+  if (dashboard) {
+    return { page: "dashboard", sessionId: null, dashboard };
   }
   const path = hashPart || pathPart;
   const plugin = /^(?:session\/([^/]+)\/)?plugins(?:\/([^/]+))?$/.exec(path);
+  if (plugin?.[1] && !plugin[2])
+    return {
+      page: "conversation",
+      sessionId: decodeSegment(plugin[1]),
+      viewMode: "plugin-management",
+    };
   if (plugin)
     return {
       page: plugin[2] ? "plugin" : "plugins",

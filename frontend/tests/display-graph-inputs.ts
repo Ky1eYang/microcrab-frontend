@@ -167,7 +167,7 @@ export function emit(
     event: "model_observation",
     data: {
       ...record.event,
-      archive_sequence: record.sequence,
+      live_revision: record.sequence,
       attempt_id: record.attempt_id,
     },
   });

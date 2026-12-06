@@ -4,7 +4,8 @@ import { nativeBackend } from "./native-fixture";
 import { LIMIT_FIELDS } from "../src/client/settings";
 
 const browser = {
-  name: "browser",
+  name: "browser-use",
+  label: "Browser Use",
   component: "sha256:browser-component",
   modes: [{ name: "observe", role: "main_agent" }],
 };
@@ -54,13 +55,13 @@ for (const manual of [false, true]) {
       await agent.click();
       await page
         .getByTestId("composer-agent-item")
-        .getByText(browser.name, { exact: true })
+        .getByText(browser.label, { exact: true })
         .click();
       await page
         .getByRole("menuitemradio", { name: "observe", exact: true })
         .click();
     }
-    await expect(agent).toContainText(browser.name);
+    await expect(agent).toContainText(browser.label);
     await expect(agent).toContainText("observe");
     await page.getByLabel(/^(消息|Message)$/).fill("Draft question");
     await page.getByRole("button", { name: /发送|Send/ }).click();

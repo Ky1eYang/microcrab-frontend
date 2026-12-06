@@ -26,6 +26,7 @@ async function mount(
     console.error("Visual fixture page error:", error.message),
   );
   await page.addInitScript(() => {
+    localStorage.setItem("microcrab.ui.locale", "en");
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
@@ -43,11 +44,13 @@ import RefreshRuntime from '/@react-refresh'; RefreshRuntime.injectIntoGlobalHoo
 const {default: React}=await import('/node_modules/.vite/deps/react.js');
 const {default: ReactDOM}=await import('/node_modules/.vite/deps/react-dom_client.js');
 const {Markdown}=await import('/src/features/views.tsx');
+const {AppProvider,AppStore}=await import('/src/state/index.ts');
+AppStore.prototype.start=()=>{};
 const {setActiveLocale}=await import('/src/i18n/index.ts'); setActiveLocale('en');
 await import('/src/styles/tokens.css'); await import('/src/styles/components.css');
 const root=ReactDOM.createRoot(document.getElementById('root'));
 window.__props=${JSON.stringify({ text, ...(rich ? { rich } : {}) }).replace(/</g, "\\u003c")};
-window.__render=(props={})=>{Object.assign(window.__props,props);root.render(React.createElement(Markdown,window.__props));};window.__render();
+window.__render=(props={})=>{Object.assign(window.__props,props);root.render(React.createElement(AppProvider,null,React.createElement(Markdown,window.__props)));};window.__render();
 </script></body></html>`,
     }),
   );
@@ -116,6 +119,7 @@ test("chart admission preserves complete data or rejects the entire preview", ()
 
 test("Mermaid source admission locks configuration, directives, HTML and complexity", () => {
   expect(safeMermaid("flowchart TD\nA[Start] --> B[End]")).toBe(true);
+  expect(safeMermaid("flowchart LR\nA <-->|events| B")).toBe(true);
   expect(safeMermaid("graph TD\nA --- B")).toBe(true);
   expect(
     safeMermaid("classDiagram\nclass Animal {\n+name\n}\nAnimal --> Food"),
@@ -134,6 +138,25 @@ test("Mermaid source admission locks configuration, directives, HTML and complex
   expect(closedFence("```mermaid\nA-->B\n```")).toBe(true);
   expect(closedFence("````mermaid\nA-->B\n```")).toBe(false);
   expect(closedFence("~~~chart\r\n{}\r\n~~~")).toBe(true);
+});
+
+test("Mermaid renders bidirectional edges in the architecture flowchart", async ({
+  page,
+}) => {
+  const source = `flowchart LR
+    UI["React / TypeScript 前端"] <-->|"HTTP + WebSocket"| Server["Apps · Server"]
+    Server <--> Session["Core · Session"]
+    Session <-->|"模型请求和流式响应"| Model["Transport / 模型提供商"]
+    Session <-->|"会话记录与恢复"| Storage["Storage / Journal"]
+    Session <-->|"Agent WIT"| Agent["WASM Agent"]
+    Agent -->|"工具调用由 Session 准入"| Host["Host 接口"]
+    Host --> Bridge["Apps · Local Bridge / 原生工作区"]
+    Host --> Sandbox["浏览器 Sandbox"]
+    UI <--> Plugins["浏览器客户端插件"]`;
+  await mount(page, fence("mermaid", source));
+  const preview = page.getByTestId("mermaid-preview");
+  await expect(preview).toBeVisible({ timeout: 30000 });
+  await expect(preview.locator("svg path[marker-start][marker-end]")).toHaveCount(6);
 });
 
 test("generic and streaming Markdown do not request visual engines/fonts; incomplete fence stays raw", async ({
@@ -216,9 +239,9 @@ test("ECharts retains container and interactions through updates and invalid rec
     const engine = await import(
       /* @vite-ignore */ "/node_modules/.vite/deps/echarts_core.js"
     );
-    const element = document.querySelector('[data-testid="echarts-preview"]')!;
+    const element = document.querySelector<HTMLElement>('[data-testid="echarts-preview"]')!;
     (window as any).__chartElement = element;
-    const chart = engine.getInstanceByDom(element);
+    const chart = engine.getInstanceByDom(element)!;
     chart.dispatchAction({ type: "legendUnSelect", name: "Count" });
     chart.dispatchAction({ type: "dataZoom", start: 20, end: 80 });
     (window as any).__chart = chart;

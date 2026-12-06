@@ -14,8 +14,6 @@ export class RoundLimitController {
   private settled = new Set<string>();
   private submitting = new Set<string>();
   private generation = 0;
-  private eventVersion = 0;
-  private sync = 0;
   constructor(
     private api: ApiClient,
     private state: () => AppState,
@@ -51,7 +49,6 @@ export class RoundLimitController {
   reset(parent: string | null = null) {
     this.parent = parent;
     this.generation++;
-    this.sync++;
     this.requests.clear();
     this.settled.clear();
     this.submitting.clear();
@@ -70,7 +67,6 @@ export class RoundLimitController {
     if (this.parent !== parent) this.reset(parent);
     if (state.connection !== "ws" || snapshot.parent_session_id !== parent)
       return;
-    this.sync++;
     this.requests.clear();
     for (const request of snapshot.requests ?? [])
       if (
@@ -88,7 +84,6 @@ export class RoundLimitController {
         this.settled.has(request.request_id)
       )
         return;
-      this.eventVersion++;
       this.requests.set(request.request_id, request);
       this.project();
     } else if (event.event === "round_limit.settled") {
@@ -98,7 +93,6 @@ export class RoundLimitController {
         result.parent_session_id !== this.state().sessionId
       )
         return;
-      this.eventVersion++;
       this.rememberSettled(result.request_id);
       this.requests.delete(result.request_id);
       this.submitting.delete(result.request_id);

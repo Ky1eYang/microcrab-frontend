@@ -4,7 +4,7 @@ import {
   mergeHistoryPage,
   retainLoadedMessages,
 } from "../src/client/loaded-messages";
-import { replayDisplayObservations } from "../src/client/display-replay";
+import { replayDisplayObservations } from "../src/client/live-display";
 import type { NativeDisplayRecord, NativeMessage } from "../src/client/types";
 import {
   binding,

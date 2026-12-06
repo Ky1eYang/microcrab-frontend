@@ -1,5 +1,10 @@
 import type { ClientToolDefinition } from "../client/client-tools";
+import { sameToolSchema } from "../client/tool-schema";
 import type { Json, PluginToolRequest, PluginToolIdentity } from "./types";
+
+export function supportsShortPluginArtifacts(parameters: unknown): boolean {
+  return sameToolSchema(parameters, PLUGIN_META_TOOL_DEFINITION.parameters);
+}
 export const PLUGIN_META_TOOL_DEFINITION: ClientToolDefinition = {
   name: "plugin",
   description:

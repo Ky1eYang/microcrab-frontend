@@ -7,7 +7,7 @@ import {
   instantiate,
   type Guest,
 } from "./component";
-import { assertJson, boundedJson, result, renderOutput } from "./schema";
+import { assertJson, parseBoundedPluginJson, result, renderOutput } from "./schema";
 import { LIMITS, type Json, type PluginContext } from "./types";
 import type { WorkerReply, WorkerRequest } from "./protocol";
 const port = globalThis as unknown as {
@@ -44,7 +44,7 @@ function request(
   )
     throw new Error(`missing actual ${capability} import`);
   authorizeKind(imports, kind);
-  const payload = boundedJson<Json>(payloadText);
+  const payload = parseBoundedPluginJson<Json>(payloadText);
   assertJson(payload);
   if (requestId >= 0x7fffffff)
     throw new Error("plugin imported request identity exhausted");

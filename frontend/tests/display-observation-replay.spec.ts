@@ -1,4 +1,5 @@
-import { DisplayFragments } from "../src/client/display-replay";
+import { applyDisplayWindow, readDisplayWindow } from "../src/client/display-window";
+import { binding, chunk, terminal } from "./display-graph-inputs";
 import { expect, test } from "@playwright/test";
 import {
   applySnapshot,
@@ -8,6 +9,7 @@ import {
 import { childTranscript } from "../src/features/childTranscript";
 import type {
   NativeChildDetail,
+  NativeDisplayBlockSlice,
   NativeDisplayRecord,
   NativeSnapshot,
 } from "../src/client/types";
@@ -66,7 +68,7 @@ test("archive replay orders overlapping live/replayed UTF-8 chunks without dupli
     event: "model_observation",
     data: {
       ...records[2].event,
-      archive_sequence: 3,
+      live_revision: 3,
       attempt_id: "durable-attempt",
     },
   });
@@ -125,6 +127,24 @@ test("a validated suffix remains incomplete until missing UTF-8 prefix is replay
   expect(block.payload.text).toBe(prefix + suffix);
 });
 
+test("a committed answer restores every text byte after preview shedding", () => {
+  const source = snapshot();
+  const answer = source.messages[1];
+  answer.canonical_source_id = "committed-answer";
+  answer.text = "完整 UTF-8 answer";
+  answer.parts = [{ type: "text", text: answer.text }];
+  const transcript = applySnapshot(source);
+  const bytes = new TextEncoder().encode(answer.text).byteLength;
+  replayDisplayObservations(transcript, "s1", [
+    chunk(1, "answer-prefix", null, "text", "完整"),
+    terminal(2, 0, bytes),
+    binding(3, ["answer-prefix"], answer),
+  ]);
+  expect(transcript.blocks.filter((row) => row.role === "assistant" && row.kind === "text")
+    .map((row) => ({ text: row.payload.text, state: row.stream })))
+    .toEqual([{ text: answer.text, state: "complete" }]);
+});
+
 test("same positions on a sibling or another Session never borrow archived reasoning", () => {
   const original = applySnapshot(snapshot());
   replayDisplayObservations(original, "s1", [
@@ -157,13 +177,7 @@ test("authorized child records restore under child identity and retain parent re
     usage: null,
     executions: [],
     history: null,
-    display_records: [
-      record(1, "reasoning_delta", "CHILD_ONLY"),
-      record(2, "validated"),
-    ].map((item) => ({
-      ...item,
-      event: { ...item.event, subagent: "child-1" },
-    })),
+    display_blocks: [completeBlock(snapshot().messages[1].id, "CHILD_ONLY")],
   };
   const original = JSON.stringify(child.messages);
   const transcript = childTranscript(child);
@@ -193,194 +207,49 @@ test("unavailable archive is visible while canonical answer remains readable", a
   await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
 });
 
-test("filtered catchup certifies gaps while an out-of-order live suffix waits for its prefix", () => {
-  const transcript = applySnapshot(snapshot());
-  replayDisplayObservations(transcript, "s1", [
-    record(12, "reasoning_delta", "suffix"),
-  ]);
-  expect(transcript.displayReplay?.watermark).toBe(0);
-  applyEvent(transcript, {
-    v: 1,
-    type: "event",
-    subscription_id: "s",
-    generation: "g",
-    sequence: 1,
-    session_id: "s1",
-    event: "display.batch",
-    data: {
-      after: 0,
-      scanned_through: 11,
-      high_water: 13,
-      next_cursor: 11,
-      history_lineage: "archive-A",
-      coverage: "available",
-      records: [],
-    },
-  });
-  expect(transcript.displayReplay?.watermark).toBe(12);
-  applyEvent(transcript, {
-    v: 1,
-    type: "event",
-    subscription_id: "s",
-    generation: "g",
-    sequence: 2,
-    session_id: "s1",
-    event: "display.settled",
-    data: {
-      after: 11,
-      scanned_through: 13,
-      high_water: 13,
-      next_cursor: null,
-      history_lineage: "archive-A",
-      coverage: "available",
-      records: [record(13, "validated")],
-    },
-  });
-  expect(transcript.displayReplay?.watermark).toBe(13);
-  const sibling = applySnapshot(snapshot("sibling"), transcript);
-  expect(sibling.displayReplay).toBeUndefined();
+function completeBlock(messageId: string, text: string): NativeDisplayBlockSlice {
+  const frame = chunk(1, "saved-reasoning", null, "reasoning", text);
+  return { block: frame.event.display_block as NativeDisplayBlockSlice["block"],
+    message_id: messageId, text, offset: 0, total_bytes: new TextEncoder().encode(text).length,
+    revision: 1, stamp: null };
+}
+
+test("assembled previous-window evidence does not regress a newer displayed body", () => {
+  const source = snapshot();
+  const transcript = applySnapshot(source);
+  const id = source.messages[1].id;
+  applyDisplayWindow(transcript, "s1", [{ ...completeBlock(id, "new"), revision: 2 }]);
+  applyDisplayWindow(transcript, "s1", [completeBlock(id, "old")]);
+  expect(transcript.blocks.filter((b) => b.kind === "reasoning").map((b) => b.payload.text)).toEqual(["new"]);
+  expect(applySnapshot(snapshot("sibling"), transcript).blocks.some((b) => b.kind === "reasoning")).toBe(false);
 });
 
-test("pushed thinking survives refresh in place and resumes from certified watermark without HTTP hydration", async ({
-  page,
-}) => {
-  const backend = await nativeBackend(page);
-  Object.assign(backend.snapshot(), snapshot(), {
-    display: { high_water: 4, coverage: "available" },
-  });
-  let reads = 0;
-  await page.route("**/display/observations/query", async (route) => {
-    reads++;
-    await route.abort();
-  });
+test("the display reader commits a UTF-8 body only after its exact continuation", async () => {
+  const block = { ...completeBlock("m2", "思考"), total_bytes: 6 };
+  const rendered: string[] = [];
+  const seen: unknown[] = [];
+  await readDisplayWindow("one", () => true, async (cursor) => {
+    expect(rendered).toEqual([]);
+    seen.push(cursor);
+    return cursor ? { history_lineage: "one", coverage: "available", next_cursor: null, blocks: [{ ...block, offset: 3, text: "考" }] }
+      : { history_lineage: "one", coverage: "available", next_cursor: { block_id: block.block.block_id, offset: 3 }, blocks: [{ ...block, text: "思" }] };
+  }, (blocks) => rendered.push(...blocks.map((item) => item.text)));
+  expect(seen).toEqual([null, { block_id: block.block.block_id, offset: 3 }]);
+  expect(rendered).toEqual(["思考"]);
+});
+
+test("opening latest reads only its loaded block identities and reconnects without a history watermark", async ({ page }) => {
+  const reads: unknown[] = [];
+  const backend = await nativeBackend(page, { sessionCommand: (command) => {
+    if (command.method !== "display.blocks") return;
+    reads.push(command.params.message_ids);
+    return { data: { history_lineage: "archive-A", coverage: "available", next_cursor: null,
+      blocks: [completeBlock(snapshot().messages[1].id, "Assembled thought")] } };
+  } });
+  Object.assign(backend.snapshot(), snapshot(), { display: { high_water: 41038, coverage: "available" } });
   await page.goto("/#session/s1");
+  await expect.poll(() => reads.length).toBe(1);
+  expect(reads[0]).toEqual(snapshot().messages.map((message) => message.id));
   await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
-  backend.event("display.settled", {
-    after: 0,
-    scanned_through: 4,
-    high_water: 4,
-    next_cursor: null,
-    history_lineage: "archive-A",
-    coverage: "available",
-    records: [
-      record(2, "reasoning_delta", "PUSHED_THOUGHT"),
-      record(4, "validated"),
-    ],
-  });
-  const thought = page.getByTestId("think-block");
-  await expect(thought).toHaveCount(1);
-  await thought.evaluate((node) => {
-    (window as any).__pushThought = node;
-  });
-  backend.event("turn", {
-    version: 1,
-    id: "done",
-    session_id: "s1",
-    owner: "owner",
-    method: "turn.submit",
-    payload_hash: "hash",
-    status: "completed",
-    result: {},
-    revision: 1,
-    created_at_ms: 1,
-    updated_at_ms: 2,
-  });
-  // A terminal receipt preserves the existing subscription. Only a recovery
-  // signal reopens it, carrying the certified archive watermark and lineage.
-  expect(backend.sessionSockets).toHaveLength(1);
-  backend.event("resync_required", { reason: "slow_consumer" });
-  await expect.poll(() => backend.sessionSockets.length).toBeGreaterThan(1);
-  const resubscribed = new URL(backend.sessionSockets.at(-1)!.url());
-  expect(resubscribed.searchParams.get("display_watermark")).toBe("4");
-  expect(resubscribed.searchParams.get("history_lineage")).toBe("archive-A");
-  expect(
-    await thought.evaluate((node) => node === (window as any).__pushThought),
-  ).toBe(true);
-  expect(reads).toBe(0);
-});
-
-test("oversized display pages commit atomically and partial bytes cannot cross subscriptions", () => {
-  const fragments = new DisplayFragments();
-  const page = {
-    after: 0,
-    scanned_through: 2,
-    high_water: 2,
-    next_cursor: null,
-    history_lineage: "archive-A",
-    child_session_id: null,
-    coverage: "available",
-    records: [
-      record(1, "reasoning_delta", "界🦀".repeat(200000)),
-      record(2, "validated"),
-    ],
-  };
-  const body = JSON.stringify(page),
-    split = Math.floor(body.length / 2);
-  const event = (index: number, text: string, subscription = "s") => ({
-    v: 1 as const,
-    type: "event" as const,
-    subscription_id: subscription,
-    generation: "g",
-    sequence: index + 1,
-    session_id: "s1",
-    event: "display.fragment",
-    data: {
-      id: "page",
-      index,
-      text,
-      last: index === 1,
-      event: "display.settled",
-      history_lineage: "archive-A",
-      child_session_id: null,
-    },
-  });
-  expect(fragments.receive(event(0, body.slice(0, split)))).toBeNull();
-  expect(
-    fragments.receive(event(1, body.slice(split), "replacement")),
-  ).toBeNull();
-  expect(
-    fragments.receive(event(0, body.slice(0, split), "replacement")),
-  ).toBeNull();
-  const assembled = fragments.receive(
-    event(1, body.slice(split), "replacement"),
-  )!;
-  const transcript = applySnapshot(snapshot());
-  applyEvent(transcript, assembled);
-  expect(transcript.displayReplay?.watermark).toBe(2);
-  expect(
-    transcript.blocks.find((block) => block.kind === "reasoning")?.payload.text,
-  ).toBe(page.records[0].event.text);
-});
-
-test("disconnect during partial display catchup reconnects from received watermark rather than available high water", async ({
-  page,
-}) => {
-  const backend = await nativeBackend(page);
-  Object.assign(backend.snapshot(), snapshot(), {
-    display: { high_water: 20, coverage: "available" },
-  });
-  await page.goto("/#session/s1");
-  await expect(page.getByText("历史回答", { exact: true })).toBeVisible();
-  backend.event("display.batch", {
-    after: 0,
-    scanned_through: 4,
-    high_water: 20,
-    next_cursor: 4,
-    history_lineage: "archive-A",
-    coverage: "available",
-    records: [record(2, "reasoning_delta", "RECEIVED_PARTIAL_THOUGHT")],
-  });
-  await expect(page.getByTestId("think-block")).toHaveCount(1);
-  const before = backend.sessionSockets.length;
-  backend.sessionSockets
-    .at(-1)!
-    .close({ code: 1012, reason: "catchup interrupted" });
-  await expect.poll(() => backend.sessionSockets.length).toBe(before + 1);
-  const url = new URL(backend.sessionSockets.at(-1)!.url());
-  expect(url.searchParams.get("display_watermark")).toBe("4");
-  expect(url.searchParams.get("history_lineage")).toBe("archive-A");
-  expect(url.searchParams.has("after_message_id")).toBe(false);
-  expect(
-    backend.commands.filter((command) => command.method === "session.blocks"),
-  ).toHaveLength(0);
+  expect(backend.commands.filter((command) => command.method === "session.blocks")).toHaveLength(0);
 });

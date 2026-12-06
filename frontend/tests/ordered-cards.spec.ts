@@ -96,7 +96,7 @@ test("question placement prefers canonical invocation then full call position, w
     "question:child-question",
     "later",
   ]);
-  expect(childRows[2].payload.question.sessionId).toBe("child");
+  expect(childRows[2]!.payload.question!.sessionId).toBe("child");
   const childPositions: CardBoundaries = new Map();
   orderedCards([old], [childQuestion], null, "s1", childPositions);
   expect(

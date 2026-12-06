@@ -73,10 +73,9 @@ test("upward scrolling reveals resident turns while preserving side navigation",
   );
 
   await wheelAtStart(page, transcript);
-  await expect(transcript.locator(".user-turn")).toHaveCount(6);
-  await expect(transcript.getByText("Question 0", { exact: true })).toHaveCount(
-    1,
-  );
+  await expect(transcript.locator(".user-turn")).toHaveCount(3);
+  await expect(transcript.getByText("Question 3", { exact: true })).toHaveCount(1);
+  await expect(transcript.getByText("Question 2", { exact: true })).toHaveCount(0);
   await expect(navigation.getByRole("button")).toHaveCount(6);
   const firstTurn = navigation.getByRole("button", {
     name: "第 1 轮：Question 0",
@@ -254,19 +253,30 @@ test("completion folds older resident Turns once, but later completion does not 
   await expect(transcript.locator(".user-turn")).toHaveCount(7);
 });
 
-test("upward history loading requests one bounded page and keeps the visible message anchored", async ({
+test("one 64-message page reveals just the closest earlier Turn and preserves the anchor", async ({
   page,
 }) => {
   const backend = await nativeBackend(page);
+  const prefix = [
+    ...rounds(0, 2),
+    ...rounds(3, 1),
+    ...Array.from({ length: 58 }, (_, index): NativeMessage => ({
+      id: `upward-extra-${index}`,
+      role: "assistant",
+      text: `Extra reply ${index}`,
+      parts: [],
+      tool_calls: [],
+    })),
+  ];
   backend.snapshot().messages = rounds(4, 2);
   backend.snapshot().messages_truncated = true;
-  backend.snapshot().next_cursor = 8;
+  backend.snapshot().next_cursor = prefix.length;
   backend.snapshot().history_view = {
     lineage: "upward-lineage",
     epoch: 1,
-    start_cursor: 8,
-    end_cursor: 12,
-    message_count: 12,
+    start_cursor: prefix.length,
+    end_cursor: prefix.length + 4,
+    message_count: prefix.length + 4,
     turns: [],
   };
   const requests: Record<string, unknown>[] = [];
@@ -276,15 +286,15 @@ test("upward history loading requests one bounded page and keeps the visible mes
     return new Promise((resolve) => {
       release = () =>
         resolve({
-          items: rounds(0, 4),
+          items: prefix,
           truncated: false,
           next_cursor: null,
           history_view: {
             lineage: "upward-lineage",
             epoch: 1,
             start_cursor: 0,
-            end_cursor: 8,
-            message_count: 12,
+            end_cursor: prefix.length,
+            message_count: prefix.length + 4,
             turns: [],
           },
         });
@@ -312,15 +322,21 @@ test("upward history loading requests one bounded page and keeps the visible mes
   await page.mouse.wheel(0, -160);
   await page.mouse.wheel(0, -160);
   expect(requests).toHaveLength(1);
-  expect(requests[0].before_cursor).toBe(8);
+  expect(requests[0].before_cursor).toBe(64);
   expect(requests[0].limit).toBe(64);
 
   release!();
-  await expect(transcript.locator(".user-turn")).toHaveCount(6);
-  await expect(navigation.getByRole("button")).toHaveCount(6);
+  await expect(transcript.locator(".user-turn")).toHaveCount(3);
+  await expect(transcript.getByText("Question 3", { exact: true })).toHaveCount(1);
+  await expect(transcript.getByText("Question 1", { exact: true })).toHaveCount(0);
+  await expect(navigation.getByRole("button")).toHaveCount(5);
   await expect
     .poll(async () => Math.abs((await anchor.boundingBox())!.y - before!.y))
     .toBeLessThan(3);
+  await transcript.locator(".transcript-history-fold-btn").dispatchEvent("click");
+  await expect(transcript.locator(".user-turn")).toHaveCount(4);
+  await expect(transcript.getByText("Question 1", { exact: true })).toHaveCount(1);
+  await expect(transcript.getByText("Question 0", { exact: true })).toHaveCount(0);
   // Navigating remains available after prepending and its turn indexes update.
   const firstTurn = navigation.getByRole("button", {
     name: "第 1 轮：Question 0",
@@ -333,3 +349,83 @@ test("upward history loading requests one bounded page and keeps the visible mes
   await page.mouse.wheel(0, -160);
   expect(requests).toHaveLength(1);
 });
+
+for (const interruption of ["none", "cursor", "stale_history", "frame_too_large"] as const) {
+  test(`one remote gesture traces a long Turn (${interruption})`, async ({ page }) => {
+    const backend = await nativeBackend(page);
+    const snapshot = backend.snapshot();
+    const longTurn = [rounds(1, 1)[0], ...Array.from({ length: 580 }, (_, index): NativeMessage => ({
+      id: `long-turn-${index}`,
+      role: "assistant",
+      text: `Long Turn reply ${index}`,
+      parts: [],
+      tool_calls: [],
+    }))];
+    const prefix = [...rounds(0, 1), ...longTurn];
+    const retained = rounds(2, 2);
+    const view = {
+      lineage: "long-turn-lineage",
+      epoch: 1,
+      start_cursor: prefix.length,
+      end_cursor: prefix.length + retained.length,
+      message_count: prefix.length + retained.length,
+      turns: [],
+    };
+    snapshot.messages = retained;
+    snapshot.history_view = view;
+    snapshot.messages_truncated = true;
+    snapshot.next_cursor = prefix.length;
+    const requests: Record<string, unknown>[] = [];
+    let allowRetry = false;
+    backend.handleBlocks((params) => {
+      requests.push(params);
+      const end = Number(params.before_cursor);
+      const start = Math.max(0, end - 64);
+      if (requests.length === 2 && !allowRetry) {
+        if (interruption === "cursor") {
+          return {
+            items: prefix.slice(end, end + 64),
+            history_view: { ...view, start_cursor: end, end_cursor: end + 64 },
+            truncated: true,
+            next_cursor: end,
+          };
+        }
+        if (interruption !== "none") {
+          return { error: { code: interruption, message: `Read failed: ${interruption}` } };
+        }
+      }
+      return {
+        items: prefix.slice(start, end),
+        history_view: { ...view, start_cursor: start, end_cursor: end },
+        truncated: start !== 0,
+        next_cursor: start || null,
+      };
+    });
+    await page.goto("/#session/s1");
+    const transcript = page.locator("#conversation-transcript");
+    const earlier = transcript.getByTestId("conversation-load-earlier");
+    await expect(transcript.locator(".user-turn")).toHaveCount(2);
+    await earlier.click();
+    if (interruption !== "none") {
+      const error = page.locator(".toast-body");
+      if (interruption === "cursor") await expect(error).toBeVisible();
+      else await expect(error).toContainText(`Read failed: ${interruption}`);
+      expect(requests).toHaveLength(2);
+      expect(backend.sessionSockets).toHaveLength(1);
+      await expect(transcript.locator(".user-turn")).toHaveCount(2);
+      await expect(transcript.getByText("Long Turn reply 579", { exact: true })).toHaveCount(0);
+      allowRetry = true;
+      await earlier.click();
+      expect(requests[2].before_cursor).toBe(requests[1].before_cursor);
+      expect(requests[2].before_message_id).toBe(requests[1].before_message_id);
+    }
+    await expect(transcript.locator(".user-turn")).toHaveCount(3);
+    await expect(transcript.getByText("Question 1", { exact: true })).toHaveCount(1);
+    await expect(transcript.getByText("Question 0", { exact: true })).toHaveCount(0);
+    await expect(transcript.getByText("Long Turn reply 579", { exact: true })).toHaveCount(1);
+    const cursors = Array.from({ length: 10 }, (_, index) => prefix.length - 64 * index);
+    if (interruption !== "none") cursors.splice(1, 0, cursors[1]);
+    expect(requests.map((request) => request.before_cursor)).toEqual(cursors);
+    expect(requests.every((request) => request.limit === 64 && request.lineage === view.lineage)).toBe(true);
+  });
+}

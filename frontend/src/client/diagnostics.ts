@@ -165,9 +165,10 @@ const numeric = new Set([
   "connection",
   "received_sequence",
   "applied_sequence",
-  "display_watermark",
   "attempt",
   "retry_delay_ms",
+  "max_output_tokens",
+  "output_tokens",
   "suppressed_count",
   "buffered_bytes",
 ]);

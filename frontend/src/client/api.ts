@@ -1,7 +1,3 @@
-import { childTurnPath, validateChildOperationId, validateChildTurnOperation, type ChildTurnScope, type ChildTurnRequest, type ChildTurnOperation } from "./child-turns";
-import { speakerPath, validateSpeakerSnapshot, validateSpeakerOperation, validateSpeakerUpdate, validateSpeakerKey, validSpeakerIdentity, type SpeakerScope, type SpeakerSnapshot, type SpeakerUpdate, type SpeakerKey, type SpeakerOperationResponse, type SpeakerOperationReceipt } from "./external-speakers";
-import { questionImagePath, type QuestionImageRequest } from "./question-images";
-import { boundedCitationBlob, citationPath, CITATION_TIMEOUT_MS, type CitationRequest } from "./citations";
 import { validateExecutionHistory } from "./execution-history";
 import {
   decodeNativeStateInspection,
@@ -18,11 +14,13 @@ import {
   silenceDiagnostic,
 } from "./diagnostics";
 import { BrowserConversations, BrowserHostTransport } from "./browser-host";
+import { encodeCommand, MAX_FRAME_BYTES as MAX_FRAME } from "./socket/codec";
 import {
-  decodeFrame,
-  encodeCommand,
-  MAX_FRAME_BYTES as MAX_FRAME,
-} from "./socket/codec";
+  advertisedFrameBytes,
+  ApplicationFrameReader,
+  ApplicationFrameWriter,
+  fitsFrame,
+} from "./socket/application-frames";
 import type { HostDescriptor, HostConnectionState } from "./host";
 import type { BrowserAuthSession } from "./auth";
 import {
@@ -35,299 +33,140 @@ import {
   type CurrentPermissionList,
   type CurrentPermissionResponse,
 } from "./permissions";
-import type { NativeHostState, NativeHostStateDetails } from "./types";
+import type { NativeHostState, NativeHostStateDetails, NativeOwnerEvent } from "./types";
 import { traceEvent } from "./trace";
 export { CommandError } from "./errors";
 import { CommandError } from "./errors";
 import { TransportDiagnosticStreak } from "./transport-diagnostics";
-import { hostCarrier } from "./host-locators";
-import {
-  outboundSignalUrl,
-  signalOutbound,
-  type OutboundOffer,
-} from "./host-outbound";
 import { t } from "../i18n";
-import type { NativeOwnerEvent } from "./types";
-export function normalizeBaseUrl(raw: string) {
-  const url = new URL(
-    raw.includes("://") ? raw.trim() : `http://${raw.trim()}`,
-  );
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw Error(
-      "Use an HTTP(S) server origin without credentials or query parameters",
-    );
-  return `${url.origin}/`;
-}
-export function resolveApiBase() {
-  return typeof location === "undefined"
-    ? "http://127.0.0.1:4096/"
-    : normalizeBaseUrl(location.origin);
-}
-interface Pending {
-  resolve: (value: any) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-  mutation: boolean;
-}
-interface Handlers {
-  open?: () => void;
-  close?: () => void;
-  error?: (error: Error) => void;
-  authRequired?: () => void;
-  event?: (event: NativeOwnerEvent) => void;
-}
-const MAX_PENDING = 64;
-/** Methods owned by the selected Session's socket. The path is their session
- * authority, so no command carries a session id. */
-const SESSION_METHODS = new Set([
-  "display.subscribe",
-  "session.blocks",
-  "session.interrupt",
-  "turn.submit",
-  "turn.queue",
-  "turn.steer",
-  "turn.retry",
-  "inbox.update",
-  "inbox.remove",
-  "inbox.resume",
-  "permission.reply",
-  "permission.proposal.reply",
-  "round_limit.reply",
-  "client_tools.bind",
-  "client_tools.result",
-  "client_tools.unbind",
-  "client_tools.prepare",
-  "client_tools.output",
-  "client_tools.arguments",
-  "client_tools.secret",
-  "client_tools.secret_operation",
-  "client_tools.decision",
-  "executions.read",
-  "executions.cancel",
-]);
-export interface SessionTransport {
-  readonly sessionId: string | null;
-  command<T>(
-    method: string,
-    params: Record<string, unknown>,
-    timeout: number,
-    requestId: string,
-    mutation: boolean,
-  ): Promise<T>;
-}
-const HTTP_QUERIES: Record<string, string> = {
-  "server.capabilities": "capabilities",
-  "identity.current": "identity",
-  "project.list": "projects",
-  "model.list": "models",
-  "settings.get": "settings",
-  "provider.list": "providers",
-  "model.metadata": "models/metadata",
-  "session.list": "sessions",
-};
-// Session reads that the WebSocket attachment does not deliver. Snapshot,
-// history pages and pending requests are Session-socket-only (open /
-// session.blocks); settings and lifecycle mutations stay on HTTP.
-const SESSION_QUERIES: Record<string, string> = {
-  "session.children": "/children",
-  "permission.get": "/permission",
-  "workspace.files": "/workspace/files",
-  "state.get": "/state",
-  "state.metadata": "/state/metadata",
-  "state.inspection": "/state/inspection",
-  "session.settings.get": "/settings",
-  "executions.list": "/executions",
-  "client_tools.calls": "/client-tools/calls",
-};
-const SESSION_MUTATIONS: Record<string, [string, string]> = {
-  "session.variables.patch": ["PATCH", "/variables"],
-  "session.fork": ["POST", "/fork"],
-  "session.open": ["PUT", "/runtime"],
-  "session.close": ["DELETE", "/runtime"],
-  "session.rename": ["PATCH", ""],
-  "session.archive": ["POST", "/archive"],
-  "session.delete": ["DELETE", ""],
-  "session.set_mode": ["PUT", "/mode"],
-  "session.set_model": ["PUT", "/model"],
-  "permission.set": ["PUT", "/permission"],
-  "session.settings.set": ["PUT", "/settings"],
-  "session.references.refresh": ["POST", "/references/refresh"],
-  "session.compact": ["POST", "/compact"],
-  "session.retry_agent_init": ["POST", "/agent-init/retry"],
-  "session.retry_auto_compaction": ["POST", "/auto-compaction/retry"],
-  "history.travel": ["POST", "/history/travel"],
-  "checkpoint.create": ["POST", "/checkpoints"],
-  "audit.requests": ["POST", "/audit/requests"],
-  "display.observations": ["POST", "/display/observations/query"],
-};
-const MUTATIONS = new Set([
-  "session.variables.patch",
-  "model.metadata.refresh",
-  "permission.reply",
-  "permission.proposal.reply",
-  "round_limit.reply",
-  "session.create",
-  "session.fork",
-  "session.rename",
-  "session.archive",
-  "session.delete",
-  "session.close",
-  "session.open",
-  "turn.submit",
-  "turn.retry",
-  "turn.queue",
-  "turn.steer",
-  "session.interrupt",
-  "session.compact",
-  "session.retry_agent_init",
-  "session.retry_auto_compaction",
-  "history.travel",
-  "inbox.update",
-  "inbox.remove",
-  "inbox.resume",
-  "checkpoint.create",
-  "permission.set",
-  "session.set_mode",
-  "session.set_model",
-  "executions.cancel",
-  "client_tools.result",
-  "client_tools.prepare",
-  "client_tools.secret",
-  "host.relay_attach",
-]);
-function commandTimeout(method: string): number {
-  if (method === "session.open" || method === "session.retry_agent_init")
-    // Must exceed server PermissionAsk ASK_TIMEOUT (120s) plus review latency so
-    // an explicit pre-open permission prompt does not abort the client HTTP call.
-    return 150000;
-  return [
-    "model.metadata.refresh",
-    "session.create",
-    "session.fork",
-    "agent.catalog",
-    "host.relay_attach",
-  ].includes(method)
-    ? 60000
-    : 15000;
-}
-export type HostLifecycleTrigger =
-  | "resume_project:bootstrap"
-  | "resume_project:attach"
-  | "resume_project:select_project"
-  | "resume_project:create_session"
-  | "action:connect_host"
-  | "action:disconnect_host"
-  | "action:logout"
-  | "action:refresh_host"
-  | "relay_lost"
-  | "connect_error_cleanup";
+import type { ChildTurnOperation, ChildTurnRequest, ChildTurnScope } from "./child-turns";
+import { boundedCitationBlob, type CitationRequest } from "./citations";
+import type { SpeakerKey, SpeakerOperationReceipt, SpeakerOperationResponse, SpeakerScope, SpeakerSnapshot, SpeakerUpdate } from "./external-speakers";
+import type { QuestionImageRequest } from "./question-images";
+import {
+  commandTimeout,
+  HTTP_QUERIES,
+  logoutRedirect,
+  MAX_PENDING,
+  MUTATIONS,
+  normalizeBaseUrl,
+  resolveApiBase,
+  SESSION_METHODS,
+  SESSION_MUTATIONS,
+  SESSION_QUERIES,
+  type Handlers,
+  type HostLifecycleTrigger,
+  type HttpCall,
+  type Pending,
+  type SessionTransport,
+} from "./api/routes";
+import { HostTransportController } from "./api/host-transport";
+import { UserResourceClient } from "./api/user-resources";
 
-interface HostRelayRelease {
-  relay_id: string;
-  relay_generation: string;
-}
-function relayReleaseWitness(value: unknown): HostRelayRelease | null {
-  if (!value || typeof value !== "object") return null;
-  const candidate = value as HostRelayRelease;
-  if (
-    typeof candidate.relay_id !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      candidate.relay_id,
-    ) ||
-    typeof candidate.relay_generation !== "string" ||
-    !/^(0|[1-9][0-9]{0,19})$/.test(candidate.relay_generation) ||
-    BigInt(candidate.relay_generation) > 18446744073709551615n
-  )
-    return null;
-  return {
-    relay_id: candidate.relay_id,
-    relay_generation: candidate.relay_generation,
-  };
-}
+export {
+  normalizeBaseUrl,
+  resolveApiBase,
+  logoutRedirect,
+  type HostLifecycleTrigger,
+  type SessionTransport,
+};
 
 /** Command retry is owned by the caller. Socket reconnect only restores observation. */
 export class ApiClient {
   readonly base: string;
   private socket: WebSocket | null = null;
-  private projectHostWatch?: {
-    projectId: string;
-    id: string;
-    sequence: number;
-    update: (summary: NativeHostState | undefined) => void;
-  };
+  private writer: ApplicationFrameWriter | null = null;
+  private reader: ApplicationFrameReader | null = null;
+  private socketDiagnostics = new TransportDiagnosticStreak("global_socket");
+  readonly tabId = crypto.randomUUID();
+
+  private readonly httpCall: HttpCall = (
+    url,
+    method,
+    body,
+    timeout,
+    contentType,
+    requestId,
+    trigger,
+    signal,
+    binary,
+    executorLease,
+    sensitive,
+    readOnlyRequest,
+    decodeSuccess,
+    acceptHeader,
+  ) =>
+    this.http(
+      url,
+      method,
+      body,
+      timeout,
+      contentType,
+      requestId,
+      trigger,
+      signal,
+      binary,
+      executorLease,
+      sensitive,
+      readOnlyRequest,
+      decodeSuccess,
+      acceptHeader,
+    );
+
+  private readonly host = new HostTransportController({
+    url: (path) => this.url(path),
+    http: this.httpCall,
+    command: (method, params) => this.command(method, params),
+    getSocket: () => this.socket,
+  });
+
+  private readonly userResources = new UserResourceClient({
+    tabId: this.tabId,
+    url: (path) => this.url(path),
+    pendingCount: () => this.httpPending.size + this.pending.size,
+    http: this.httpCall,
+  });
 
   stopProjectHostWatch() {
-    const watch = this.projectHostWatch;
-    this.projectHostWatch = undefined;
-    if (watch && this.socket?.readyState === WebSocket.OPEN)
-      void this.command("project.host_unwatch", { subscription_id: watch.id }).catch(() => {});
+    this.host.stopProjectHostWatch();
   }
 
-  watchProjectHost(projectId: string, update: (summary: NativeHostState | undefined) => void) {
-    const watch = { projectId, id: crypto.randomUUID(), sequence: -1, update };
-    this.projectHostWatch = watch;
-    void this.command<{ subscription_id: string; sequence: number; summary: NativeHostState }>(
-      "project.host_watch", { project_id: projectId, subscription_id: watch.id },
-    ).then(result => {
-      if (this.projectHostWatch !== watch) return;
-      if (result?.subscription_id !== watch.id || result.sequence !== 0 || result.summary?.project_id !== projectId)
-        throw Error("Invalid Project Host watch baseline");
-      watch.sequence = 0;
-      update(result.summary);
-    }).catch(() => {
-      if (this.projectHostWatch === watch) {
-        this.stopProjectHostWatch();
-        update(undefined);
-      }
-    });
+  watchProjectHost(
+    projectId: string,
+    update: (summary: NativeHostState | undefined) => void,
+  ) {
+    this.host.watchProjectHost(projectId, update);
   }
 
-  private socketDiagnostics = new TransportDiagnosticStreak("global_socket");
-  private hostProject: string | null = null;
-  private outboundSupported = false;
-  private hostTransport: "grpc" | "relay" | "outbound" | null = null;
-  private hostDescriptor: HostDescriptor | null = null;
-  private hostRelayRelease: HostRelayRelease | null = null;
-  private hostGeneration: string | null = null;
-  readonly tabId = crypto.randomUUID();
   currentHostProject() {
-    return this.hostProject;
+    return this.host.currentHostProject();
   }
+
   currentHostTransport() {
-    return this.hostTransport;
+    return this.host.currentHostTransport();
   }
-  ownsHostGeneration(projectId: string, generation: string | null | undefined) {
-    return !!generation && this.hostProject === projectId && this.hostGeneration === generation;
+
+  ownsHostGeneration(
+    projectId: string,
+    generation: string | null | undefined,
+  ) {
+    return this.host.ownsHostGeneration(projectId, generation);
   }
+
   hasOpenRelayFor(projectId: string, generation?: string | null) {
-    return (
-      this.hostProject === projectId &&
-      this.hostTransport === "relay" &&
-      (generation === undefined || this.ownsHostGeneration(projectId, generation)) &&
-      this.socket?.readyState === WebSocket.OPEN &&
-      this.relaySocket?.readyState === WebSocket.OPEN
-    );
+    return this.host.hasOpenRelayFor(projectId, generation);
   }
+
   /** Releasing browser observation must never revoke a server-owned gRPC route. */
-  async releaseHostObservation(trigger: HostLifecycleTrigger) {
-    if (this.hostTransport === "relay") {
-      await this.disconnectHost(false, { trigger, relayOnly: true });
-      return;
-    }
-    ++this.hostEpoch;
-    this.closeRelay();
-    this.hostProject = null;
-    this.hostTransport = null;
-    this.hostDescriptor = null;
-    this.hostGeneration = null;
+  releaseHostObservation(trigger: HostLifecycleTrigger) {
+    return this.host.releaseHostObservation(trigger);
   }
-  private browserEgress = new BrowserHostTransport(() => this.socket);
+
+  private browserEgress = new BrowserHostTransport(() => this.socket, (socket, text) =>
+    socket === this.socket && this.writer
+      ? this.writer.send(text)
+      : Promise.reject(Error("Browser Host route lost")),
+  );
   private browserHosts = new BrowserConversations(this, (frame) =>
     this.browserEgress.send(frame),
   );
@@ -342,39 +181,7 @@ export class ApiClient {
   ) {
     return this.browserHosts.connect(conversationId, owner, flavor, forceTakeover);
   }
-  private hostEpoch = 0;
-  private relayRelease: Promise<unknown> = Promise.resolve();
-  private relaySocket: WebSocket | null = null;
-  private relayForward: ((bytes: ArrayBuffer) => void) | null = null;
-  private closeRelay() {
-    const bridge = this.relaySocket;
-    this.relaySocket = null;
-    this.relayForward = null;
-    this.hostRelayRelease = null;
-    if (bridge && bridge.readyState < WebSocket.CLOSING) bridge.close();
-  }
-  /** Implicit browser cleanup has authority over only its authenticated relay.
-   * Missing witnesses never fall back to a project-wide disconnect. */
-  private releaseOwnedRelay(
-    project: string,
-    relay: HostRelayRelease | null,
-    trigger: HostLifecycleTrigger,
-  ) {
-    if (!relay) return Promise.resolve();
-    const release = this.http(
-      this.url(
-        `api/v1/projects/${encodeURIComponent(project)}/host/disconnect`,
-      ),
-      "POST",
-      JSON.stringify({ revoke: false, relay_release: relay }),
-      60000,
-      "application/json",
-      undefined,
-      trigger,
-    );
-    this.relayRelease = release.catch(() => {});
-    return release;
-  }
+
   /** The selected Session's socket, installed by the store after each commit.
    * Session methods go there and nowhere else; the global socket carries
    * owner-list notifications, conversation attachment and Host forwarding. */
@@ -382,7 +189,8 @@ export class ApiClient {
   setSessionTransport(provider: () => SessionTransport | null) {
     this.sessionTransport = provider;
   }
-  async connectHost(
+
+  connectHost(
     projectId: string,
     bridgeUrl: string,
     pairingToken: string | undefined,
@@ -395,437 +203,20 @@ export class ApiClient {
       directory?: string;
       expectedHostId?: string;
       expectedWorkspaceId?: string;
-      allowLegacyBinding?: boolean;
       onlyIfUnattached?: boolean;
       trigger?: HostLifecycleTrigger;
     } = {},
   ): Promise<HostDescriptor> {
-    if (
-      this.hasOpenRelayFor(projectId) &&
-      !pairingToken &&
-      this.hostDescriptor
-    ) {
-      onState("ready", undefined, { connection_generation: this.hostGeneration });
-      return this.hostDescriptor;
-    }
-    const epoch = ++this.hostEpoch;
-    const previousRelayProject =
-      this.hostTransport === "relay" ? this.hostProject : null;
-    const previousRelayRelease = this.hostRelayRelease;
-    this.closeRelay();
-    // gRPC stays server-dialed. WebSocket is a byte relay on this page's sockets.
-    onState("connecting");
-    let acquiredRelay: HostRelayRelease | null = null;
-    try {
-      const carrier = hostCarrier(bridgeUrl);
-      if (!carrier)
-        throw new CommandError("invalid_request", t("hostDlg.badAddress"));
-      await this.relayRelease;
-      if (epoch !== this.hostEpoch)
-        throw new CommandError(
-          "disconnected",
-          "Host connection observation was replaced",
-        );
-      if (carrier === "grpc" && previousRelayProject) {
-        // Closing the bridge socket does not close the server global-socket relay.
-        // New observations wait for this exact old route release before attaching.
-        this.hostProject = null;
-        this.hostTransport = null;
-        this.hostDescriptor = null;
-        this.hostGeneration = null;
-        await this.releaseOwnedRelay(
-          previousRelayProject,
-          previousRelayRelease,
-          options.trigger ?? "action:connect_host",
-        );
-        if (epoch !== this.hostEpoch)
-          throw new CommandError(
-            "disconnected",
-            "Host connection observation was replaced",
-          );
-      }
-      let effectiveCarrier: "grpc" | "relay" | "outbound" = carrier;
-      let result: Awaited<ReturnType<ApiClient["attachGrpc"]>>;
-      if (carrier === "grpc") {
-        result = await this.attachGrpc(
-          projectId,
-          bridgeUrl,
-          pairingToken,
-          options,
-        );
-        effectiveCarrier =
-          result.transport === "outbound_wss" ? "outbound" : "grpc";
-      } else if (this.outboundSupported && outboundSignalUrl(bridgeUrl)) {
-        try {
-          result = await this.attachOutbound(
-            epoch,
-            projectId,
-            bridgeUrl,
-            pairingToken,
-            options,
-          );
-          effectiveCarrier = result.transport === "grpc" ? "grpc" : "outbound";
-        } catch (error) {
-          // Only the Server's pre-auth result authorizes fallback. A local signal
-          // failure or lost HTTP response cannot prove that Pair was unconsumed.
-          if (
-            !(error instanceof CommandError) ||
-            error.code !== "host_outbound_unavailable"
-          )
-            throw error;
-          if (epoch !== this.hostEpoch) throw error;
-          reportDiagnostic(
-            "host_transport",
-            "outbound_fallback",
-            {
-              code: "host_outbound_unavailable",
-              message:
-                "Direct Host connection unavailable; using browser relay",
-            },
-            undefined,
-            "warn",
-          );
-          result = await this.attachRelay(
-            epoch,
-            projectId,
-            bridgeUrl,
-            pairingToken,
-            onState,
-            options,
-          );
-        }
-      } else {
-        result = await this.attachRelay(
-          epoch,
-          projectId,
-          bridgeUrl,
-          pairingToken,
-          onState,
-          options,
-        );
-      }
-      if (epoch !== this.hostEpoch)
-        throw new CommandError(
-          "disconnected",
-          "Host connection observation was replaced",
-        );
-      if (result.status === "existing_project")
-        throw new CommandError(
-          "existing_project",
-          "This Host workspace already belongs to an existing Project",
-          false,
-          false,
-          {
-            existing_project_id: result.existing_project_id,
-            descriptor: result.descriptor,
-            pairing_token_consumed: result.pairing_token_consumed !== false,
-          },
-        );
-      acquiredRelay =
-        effectiveCarrier === "relay"
-          ? relayReleaseWitness(result.relay_release)
-          : null;
-      if (!result.descriptor?.host_id || !result.descriptor?.workspace_id)
-        throw new CommandError(
-          "invalid_result",
-          "Server returned no authenticated Host identity",
-        );
-      if (result.ready !== true && result.connected !== true)
-        throw new CommandError(
-          result.reconciliation_error?.code ?? "host_disconnected",
-          result.reconciliation_error?.message ??
-            "Host route is unavailable after attachment",
-          false,
-          false,
-          {
-            readiness: result.readiness,
-            reconciliation_error: result.reconciliation_error,
-          },
-        );
-      const generation = result.connection_generation ?? result.readiness?.connection_generation ?? null;
-      const ownsRoute = !result.observed_existing || this.ownsHostGeneration(projectId, generation);
-      this.hostProject = ownsRoute ? projectId : null;
-      this.hostTransport = effectiveCarrier;
-      this.hostDescriptor = result.descriptor;
-      this.hostGeneration = ownsRoute ? generation : null;
-      this.hostRelayRelease = acquiredRelay;
-      onState(
-        result.ready ? "ready" : "reconciling",
-        result.reconciliation_error?.code,
-        {
-          connection_generation: generation,
-          observed_existing: result.observed_existing,
-          readiness: result.readiness,
-          reconciliation_error: result.reconciliation_error,
-        },
-      );
-      return result.descriptor;
-    } catch (error) {
-      if (epoch === this.hostEpoch) {
-        this.closeRelay();
-        if (acquiredRelay) {
-          await this.releaseOwnedRelay(
-            projectId,
-            acquiredRelay,
-            "connect_error_cleanup",
-          ).catch(() => {});
-        }
-        if (epoch !== this.hostEpoch) throw error;
-        onState(
-          "suspended",
-          error instanceof CommandError ? error.code : "disconnected",
-          { message: error instanceof Error ? error.message : String(error) },
-        );
-      }
-      throw error;
-    }
-  }
-  private async attachOutbound(
-    epoch: number,
-    projectId: string,
-    bridgeUrl: string,
-    pairingToken: string | undefined,
-    options: {
-      directory?: string;
-      allowLegacyBinding?: boolean;
-      onlyIfUnattached?: boolean;
-      trigger?: HostLifecycleTrigger;
-    },
-  ): Promise<Awaited<ReturnType<ApiClient["attachGrpc"]>>> {
-    const root = `api/v1/projects/${encodeURIComponent(projectId)}/host/outbound`;
-    let offer: OutboundOffer;
-    try {
-      const started = await this.http<
-        OutboundOffer | Awaited<ReturnType<ApiClient["attachGrpc"]>>
-      >(
-        this.url(`${root}/start`),
-        "POST",
-        JSON.stringify({
-          url: bridgeUrl,
-          token: pairingToken?.trim() || undefined,
-          directory: options.directory,
-          allow_legacy_binding: options.allowLegacyBinding,
-          only_if_unattached: options.onlyIfUnattached || undefined,
-        }),
-        15000,
-        "application/json",
-        undefined,
-        options.trigger ?? "action:connect_host",
-      );
-      if ("descriptor" in started) return started;
-      offer = started;
-    } catch (error) {
-      // No offer has reached Bridge, so no Pair can have been dispatched.
-      if (
-        error instanceof CommandError &&
-        ["not_found", "unsupported", "host_outbound_unavailable"].includes(
-          error.code,
-        )
-      ) {
-        throw new CommandError(
-          "host_outbound_unavailable",
-          "Server outbound Host carrier is unavailable",
-          true,
-        );
-      }
-      throw error;
-    }
-    const cancel = () =>
-      this.http(
-        this.url(`${root}/cancel`),
-        "POST",
-        JSON.stringify({ attempt_id: offer.attempt_id }),
-        10000,
-        "application/json",
-      );
-    if (epoch !== this.hostEpoch) {
-      await cancel().catch(() => {});
-      throw new CommandError(
-        "disconnected",
-        "Host connection observation was replaced",
-      );
-    }
-    try {
-      // A lost signal acknowledgement is ambiguous: finish owns the authoritative
-      // phase, and is always consulted before deciding whether fallback is safe.
-      await signalOutbound(
-        outboundSignalUrl(bridgeUrl)!,
-        offer,
-        () => epoch === this.hostEpoch,
-      ).catch(() => {});
-      if (epoch !== this.hostEpoch) {
-        await cancel().catch(() => {});
-        throw new CommandError(
-          "disconnected",
-          "Host connection observation was replaced",
-        );
-      }
-      return await this.http<Awaited<ReturnType<ApiClient["attachGrpc"]>>>(
-        this.url(`${root}/finish`),
-        "POST",
-        JSON.stringify({ attempt_id: offer.attempt_id }),
-        40000,
-        "application/json",
-        undefined,
-        options.trigger ?? "action:connect_host",
-      );
-    } catch (error) {
-      await cancel().catch(() => {});
-      throw error;
-    }
-  }
-  private async attachGrpc(
-    projectId: string,
-    bridgeUrl: string,
-    pairingToken: string | undefined,
-    options: {
-      directory?: string;
-      allowLegacyBinding?: boolean;
-      onlyIfUnattached?: boolean;
-      trigger?: HostLifecycleTrigger;
-    },
-  ) {
-    return this.http<{
-      descriptor: HostDescriptor;
-      connection_generation?: string | null;
-      observed_existing?: boolean;
-      transport?: "grpc" | "outbound_wss";
-      relay_release?: HostRelayRelease;
-      status?: string;
-      existing_project_id?: string;
-      pairing_token_consumed?: boolean;
-      ready?: boolean;
-      connected?: boolean;
-      readiness?: NativeHostStateDetails["readiness"];
-      reconciliation_error?: NativeHostStateDetails["reconciliation_error"];
-    }>(
-      this.url(`api/v1/projects/${encodeURIComponent(projectId)}/host/connect`),
-      "POST",
-      JSON.stringify({
-        url: bridgeUrl,
-        token: pairingToken?.trim() || undefined,
-        directory: options.directory,
-        allow_legacy_binding: options.allowLegacyBinding,
-        only_if_unattached: options.onlyIfUnattached || undefined,
-      }),
-      60000,
-      "application/json",
-      undefined,
-      options.trigger ?? "action:connect_host",
+    return this.host.connectHost(
+      projectId,
+      bridgeUrl,
+      pairingToken,
+      onState,
+      options,
     );
   }
-  private async attachRelay(
-    epoch: number,
-    projectId: string,
-    bridgeUrl: string,
-    pairingToken: string | undefined,
-    onState: (
-      state: HostConnectionState,
-      reason?: string,
-      details?: NativeHostStateDetails,
-    ) => void,
-    options: { directory?: string; allowLegacyBinding?: boolean; onlyIfUnattached?: boolean },
-  ) {
-    const bridge = new WebSocket(bridgeUrl);
-    bridge.binaryType = "arraybuffer";
-    let established = false;
-    const opened = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(
-          new CommandError(
-            "connection_timeout",
-            t("hostDlg.bridgeTimeout"),
-            true,
-          ),
-        );
-        bridge.close();
-      }, 10000);
-      bridge.onopen = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      bridge.onerror = () => {
-        /* The close event reports the failure. */
-      };
-    });
-    const closed = new Promise<never>((_, reject) => {
-      bridge.addEventListener("close", () => {
-        if (!established)
-          reject(new CommandError("disconnected", t("hostDlg.bridgeClosed")));
-      });
-    });
-    try {
-      await Promise.race([opened, closed]);
-    } catch (error) {
-      if (bridge.readyState < WebSocket.CLOSING) bridge.close();
-      throw error;
-    }
-    if (epoch !== this.hostEpoch) {
-      if (bridge.readyState < WebSocket.CLOSING) bridge.close();
-      throw new CommandError(
-        "disconnected",
-        "Host connection observation was replaced",
-      );
-    }
-    this.relaySocket = bridge;
-    bridge.onmessage = (event) => {
-      if (this.relaySocket !== bridge) return;
-      const data = event.data;
-      if (!(data instanceof ArrayBuffer) || data.byteLength > 131072) return;
-      if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(data);
-    };
-    this.relayForward = (bytes) => {
-      if (this.relaySocket === bridge && bridge.readyState === WebSocket.OPEN)
-        bridge.send(bytes);
-    };
-    bridge.addEventListener("close", () => {
-      if (this.relaySocket !== bridge || !established) return;
-      this.relaySocket = null;
-      this.relayForward = null;
-      if (epoch !== this.hostEpoch) return;
-      onState("suspended", "disconnected", {
-        message: t("hostDlg.relayLost"),
-      });
-      void this.disconnectHost(false, {
-        trigger: "relay_lost",
-        relayOnly: true,
-      });
-    });
-    const result = await Promise.race([
-      this.command<{
-        descriptor: HostDescriptor;
-        connection_generation?: string | null;
-        observed_existing?: boolean;
-        relay_release?: HostRelayRelease;
-        status?: string;
-        existing_project_id?: string;
-        pairing_token_consumed?: boolean;
-        ready?: boolean;
-        connected?: boolean;
-        readiness?: NativeHostStateDetails["readiness"];
-        reconciliation_error?: NativeHostStateDetails["reconciliation_error"];
-      }>("host.relay_attach", {
-        project_id: projectId,
-        url: bridgeUrl,
-        token: pairingToken?.trim() || undefined,
-        directory: options.directory,
-        allow_legacy_binding: options.allowLegacyBinding,
-        only_if_unattached: options.onlyIfUnattached || undefined,
-      }),
-      closed,
-    ]);
-    if (epoch !== this.hostEpoch) {
-      if (this.relaySocket === bridge) this.closeRelay();
-      else if (bridge.readyState < WebSocket.CLOSING) bridge.close();
-      throw new CommandError(
-        "disconnected",
-        "Host connection observation was replaced",
-      );
-    }
-    established = true;
-    return result;
-  }
-  async disconnectHost(
+
+  disconnectHost(
     revoke = false,
     options: {
       backendDetached?: boolean;
@@ -833,38 +224,7 @@ export class ApiClient {
       relayOnly?: boolean;
     } = {},
   ) {
-    ++this.hostEpoch;
-    const project = this.hostProject;
-    const relay = this.hostRelayRelease;
-    const transport = this.hostTransport;
-    this.hostProject = null;
-    this.hostTransport = null;
-    this.hostDescriptor = null;
-    this.hostGeneration = null;
-    this.closeRelay();
-    if (project && !options.backendDetached) {
-      if (options.relayOnly || (transport === "relay" && !revoke)) {
-        await this.releaseOwnedRelay(
-          project,
-          relay,
-          options.trigger ?? "relay_lost",
-        );
-        return;
-      }
-      const release = this.http(
-        this.url(
-          `api/v1/projects/${encodeURIComponent(project)}/host/disconnect`,
-        ),
-        "POST",
-        JSON.stringify({ revoke }),
-        60000,
-        "application/json",
-        undefined,
-        options.trigger ?? "action:disconnect_host",
-      );
-      this.relayRelease = release.catch(() => {});
-      await release;
-    }
+    return this.host.disconnectHost(revoke, options);
   }
   private pending = new Map<string, Pending>();
   private httpPending = new Set<AbortController>();
@@ -873,7 +233,12 @@ export class ApiClient {
   // Default matches the announced server bound (one WebSocket frame); the server
   // announcement replaces it once capabilities arrive.
   private commandBytes = 1024 * 1024;
+  private advertisedApplicationFrameBytes: number | undefined;
+  get applicationFrameBytes() {
+    return this.advertisedApplicationFrameBytes;
+  }
   configureLimits(limits: Record<string, number>) {
+    this.advertisedApplicationFrameBytes = advertisedFrameBytes(limits.max_frame_bytes);
     if (Number.isSafeInteger(limits.command_bytes) && limits.command_bytes > 0)
       this.commandBytes = Math.min(MAX_FRAME, limits.command_bytes);
   }
@@ -984,7 +349,11 @@ export class ApiClient {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
+    const reader = new ApplicationFrameReader(true);
+    const writer = new ApplicationFrameWriter(socket);
     this.socket = socket;
+    this.writer = writer;
+    this.reader = reader;
     let diagnosticReported = false;
     let established = false;
     const opening = setTimeout(() => socket.close(), 10000);
@@ -998,11 +367,12 @@ export class ApiClient {
     socket.onmessage = ({ data }) => {
       if (socket !== this.socket) return;
       if (data instanceof ArrayBuffer) {
-        if (data.byteLength <= 131072) this.relayForward?.(data);
+        this.host.forwardRelayBytes(data);
         return;
       }
-      const decoded = decodeFrame(data);
-      if (!decoded.ok) {
+      const decoded = reader.push(data, this.applicationFrameBytes);
+      if (decoded.kind === "part") return;
+      if (decoded.kind === "error") {
         diagnosticReported = true;
         reportDiagnostic("global_socket", "decode", {
           code: "invalid_result",
@@ -1030,15 +400,7 @@ export class ApiClient {
         return;
       }
       if (frame.v === 1 && frame.type === "project_host_event") {
-        const watch = this.projectHostWatch;
-        if (!watch || frame.project_id !== watch.projectId || frame.subscription_id !== watch.id) return;
-        if (frame.sequence !== watch.sequence + 1 || frame.summary?.project_id !== watch.projectId) {
-          this.stopProjectHostWatch();
-          watch.update(undefined);
-        } else {
-          watch.sequence = frame.sequence;
-          watch.update(frame.summary as NativeHostState);
-        }
+        this.host.handleProjectHostEvent(frame);
         return;
       }
       if (
@@ -1077,7 +439,7 @@ export class ApiClient {
       const pending = this.pending.get(frame.request_id);
       if (!pending) return;
       this.pending.delete(frame.request_id);
-      clearTimeout(pending.timer);
+      pending.cancelDeadline?.();
       if (frame.ok === true) pending.resolve(frame.data);
       else
         pending.reject(
@@ -1100,6 +462,8 @@ export class ApiClient {
     };
     socket.onclose = (event) => {
       clearTimeout(opening);
+      reader.reset();
+      writer.stop();
       if (socket !== this.socket) return;
       if (!this.stopped && !diagnosticReported)
         this.socketDiagnostics.failure("close", {
@@ -1118,9 +482,9 @@ export class ApiClient {
           },
         });
       this.socket = null;
-      this.projectHostWatch = undefined;
-      if (this.hostTransport === "relay" || this.relaySocket) this.hostEpoch++;
-      this.closeRelay();
+      this.writer = null;
+      this.reader = null;
+      this.host.handleSocketClosed();
       void this.browserHosts.close();
       this.rejectPending();
       this.handlers.close?.();
@@ -1359,6 +723,13 @@ export class ApiClient {
     } else if (method === "session.create") {
       path = "sessions";
       verb = "POST";
+    } else if (method === "session.create.operation") {
+      if (typeof params.operation_id !== "string" || !params.operation_id)
+        return Promise.reject(
+          new CommandError("invalid_request", "Operation ID is required"),
+        );
+      path = `sessions/operations/${encodeURIComponent(params.operation_id)}`;
+      query = {};
     } else if (method === "session.child") {
       if (!sessionId || typeof params.child_id !== "string" || !params.child_id)
         return Promise.reject(
@@ -1371,6 +742,25 @@ export class ApiClient {
       query = Object.fromEntries(
         Object.entries(params).filter(([name]) => name !== "child_id"),
       );
+    } else if (
+      method === "session.child.permission.get" ||
+      method === "session.child.permission.set"
+    ) {
+      if (!sessionId || typeof params.child_id !== "string" || !params.child_id)
+        return Promise.reject(
+          new CommandError(
+            "invalid_request",
+            "Parent and child identities are required",
+          ),
+        );
+      path = `sessions/${encodeURIComponent(sessionId)}/children/${encodeURIComponent(params.child_id)}/permission`;
+      if (method === "session.child.permission.set") {
+        verb = "PUT";
+        const { child_id: _childId, ...rest } = params;
+        params = rest;
+      } else {
+        query = {};
+      }
     } else if (method === "executions.content") {
       if (
         !sessionId ||
@@ -1436,7 +826,7 @@ export class ApiClient {
           url.searchParams.set(key, String(value));
     }
     const body = verb === "GET" ? undefined : JSON.stringify(params);
-    if (body && new TextEncoder().encode(body).byteLength > this.commandBytes)
+    if (body && this.applicationFrameBytes === undefined && !fitsFrame(body, this.commandBytes))
       return Promise.reject(
         new CommandError(
           "limit_exceeded",
@@ -1488,8 +878,12 @@ export class ApiClient {
         ["session.open", "session.compact", "history.travel"].includes(method)
       )
         valid =
-          typeof value.session?.id === "string" &&
-          Array.isArray(value.messages);
+          (typeof value.session?.id === "string" && Array.isArray(value.messages)) ||
+          (method === "history.travel" &&
+            value.method === method &&
+            value.session_id === sessionId &&
+            typeof value.id === "string" &&
+            typeof value.status === "string");
       else if (method === "session.list") {
         try {
           validateSessionList(value);
@@ -1598,8 +992,8 @@ export class ApiClient {
         value.items.forEach(validatePublicProvider);
       }
       if (method === "server.capabilities")
-        this.outboundSupported = value.methods.includes(
-          "project.host_outbound_start",
+        this.host.setOutboundSupported(
+          value.methods.includes("project.host_outbound_start"),
         );
       return data;
     });
@@ -1615,7 +1009,7 @@ export class ApiClient {
     url: string,
     method: string,
     body: string | File | undefined,
-    timeout: number,
+    timeout: number | undefined,
     contentType = "application/json",
     requestId?: string,
     trigger?: HostLifecycleTrigger,
@@ -1624,7 +1018,8 @@ export class ApiClient {
     executorLease?: string,
     sensitive = false,
     readOnlyRequest = false,
-    nativeStateDecoder?: (text: string, signal: AbortSignal) => Promise<T>,
+    decodeSuccess?: (text: string, signal: AbortSignal, headers: Headers) => Promise<T> | T,
+    acceptHeader?: string,
   ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort(signal?.reason);
@@ -1634,7 +1029,7 @@ export class ApiClient {
     let status: number | undefined;
     let finishAuthReceipt: (() => void) | undefined;
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const timer = timeout === undefined ? undefined : setTimeout(() => {
       timedOut = true;
       controller.abort(new DOMException("Request timed out", "TimeoutError"));
     }, timeout);
@@ -1645,7 +1040,9 @@ export class ApiClient {
         credentials: "include",
         cache: "no-store",
         headers: {
-          Accept: binary ? "application/octet-stream, image/png, image/jpeg, image/gif, image/webp" : "application/json",
+          Accept: binary
+            ? "application/octet-stream, image/png, image/jpeg, image/gif, image/webp"
+            : acceptHeader ?? "application/json",
           "x-client-tab-id": this.tabId,
           ...(trigger ? { "x-client-trigger": trigger } : {}),
           ...(body === undefined ? {} : { "Content-Type": contentType }),
@@ -1676,7 +1073,7 @@ export class ApiClient {
         return await boundedCitationBlob(response, controller.signal) as T;
       // Bound reads while streaming; an unreadable success can hide an admitted mutation.
       const reader = response.body?.getReader();
-      const decoder = new TextDecoder("utf-8", { fatal: !!nativeStateDecoder && response.ok });
+      const decoder = new TextDecoder("utf-8", { fatal: !!decodeSuccess && response.ok });
       const decode = (input?: Uint8Array) => {
         try {
           return input ? decoder.decode(input, { stream: true }) : decoder.decode();
@@ -1708,8 +1105,8 @@ export class ApiClient {
           reader.releaseLock();
         }
       }
-      if (response.ok && nativeStateDecoder)
-        return await nativeStateDecoder(text, controller.signal);
+      if (response.ok && decodeSuccess)
+        return await decodeSuccess(text, controller.signal, response.headers);
       let data: any;
       try {
         data = JSON.parse(text);
@@ -1785,126 +1182,146 @@ export class ApiClient {
       finishAuthReceipt?.();
     }
   }
-  async enterChild(scope: ChildTurnScope, signal: AbortSignal): Promise<import("./types").NativeChildDetail> {
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    const path = childTurnPath(scope).replace(/\/turns$/, "/enter");
-    const value = await this.http<import("./types").NativeChildDetail>(this.url(path), "POST", "{}", 15000,
-      "application/json", crypto.randomUUID(), undefined, signal);
-    if (value.parent_session_id !== scope.parentId || value.id !== scope.childId || !Array.isArray(value.messages) || !["persisted", "pending", "unavailable"].includes(value.availability))
-      throw new CommandError("invalid_result", "child.enter: detail identity or shape mismatch", false, true);
-    return value;
+  enterChild(scope: ChildTurnScope, signal: AbortSignal): Promise<import("./types").NativeChildDetail> {
+    return this.userResources.enterChild(scope, signal);
   }
-  async submitChildTurn(scope: ChildTurnScope, request: ChildTurnRequest, owner: string, signal: AbortSignal): Promise<ChildTurnOperation> {
-    validateChildOperationId(request.operation_id);
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    const value = await this.http<unknown>(this.url(childTurnPath(scope)), "POST", JSON.stringify(request), 15000,
-      "application/json", request.operation_id, undefined, signal);
-    try { validateChildTurnOperation(value, scope, request.operation_id, owner); }
-    catch (error) { if (error instanceof CommandError) error.outcomeUnknown = true; throw error; }
-    return value;
+  submitChildTurn(scope: ChildTurnScope, request: ChildTurnRequest, owner: string, signal: AbortSignal): Promise<ChildTurnOperation> {
+    return this.userResources.submitChildTurn(scope, request, owner, signal);
   }
-  async getChildTurnOperation(scope: ChildTurnScope, operationId: string, owner: string, signal: AbortSignal): Promise<ChildTurnOperation> {
-    validateChildOperationId(operationId);
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    const value = await this.http<unknown>(this.url(childTurnPath(scope) + `/${operationId}`), "GET", undefined, 15000,
-      "application/json", crypto.randomUUID(), undefined, signal);
-    validateChildTurnOperation(value, scope, operationId, owner);
-    return value;
+  getChildTurnOperation(scope: ChildTurnScope, operationId: string, owner: string, signal: AbortSignal): Promise<ChildTurnOperation> {
+    return this.userResources.getChildTurnOperation(scope, operationId, owner, signal);
   }
   /** Owner settings only: never pass credentials through command observation or AppState. */
-  private async speakerRequest<T>(scope: SpeakerScope, verb: "GET" | "PUT" | "POST", body: unknown, signal: AbortSignal, key = false): Promise<T> {
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    return this.http<T>(this.url(speakerPath(scope) + (key ? "/key" : "")), verb,
-      body === undefined ? undefined : JSON.stringify(body), 15000,
-      "application/json", crypto.randomUUID(), undefined, signal, false, undefined, true, key);
+  getExternalSpeakers(scope: SpeakerScope, signal: AbortSignal): Promise<SpeakerSnapshot> {
+    return this.userResources.getExternalSpeakers(scope, signal);
   }
-  async getExternalSpeakers(scope: SpeakerScope, signal: AbortSignal): Promise<SpeakerSnapshot> {
-    const value = await this.speakerRequest<unknown>(scope, "GET", undefined, signal);
-    validateSpeakerSnapshot(value, scope);
-    return value;
+  putExternalSpeakers(scope: SpeakerScope, update: SpeakerUpdate, signal: AbortSignal): Promise<SpeakerOperationResponse> {
+    return this.userResources.putExternalSpeakers(scope, update, signal);
   }
-  async putExternalSpeakers(scope: SpeakerScope, update: SpeakerUpdate, signal: AbortSignal): Promise<SpeakerOperationResponse> {
-    validateSpeakerUpdate(scope, update);
-    try {
-      const value = await this.speakerRequest<unknown>(scope, "PUT", update, signal);
-      try {
-        validateSpeakerOperation(value, scope, update.operation_id, {
-          historical: false,
-          expectedEnabled: update.enabled,
-        });
-      } catch (error) {
-        if (error instanceof CommandError) error.outcomeUnknown = true;
-        throw error;
-      }
-      return value;
-    } catch (error) {
-      // Even a misbehaving endpoint must not echo an authored secret into UI or diagnostics.
-      if (error instanceof CommandError) {
-        let message = error.message;
-        for (const binding of Object.values(update.speakers))
-          if (binding.action === "set" && binding.key.kind === "custom")
-            message = message.replaceAll(binding.key.value, "[redacted]");
-        throw new CommandError(error.code, message, error.retryable, error.outcomeUnknown);
-      }
-      throw error;
-    }
+  getExternalSpeakerOperation(scope: SpeakerScope, operationId: string, signal: AbortSignal): Promise<SpeakerOperationReceipt> {
+    return this.userResources.getExternalSpeakerOperation(scope, operationId, signal);
   }
-  async getExternalSpeakerOperation(scope: SpeakerScope, operationId: string, signal: AbortSignal): Promise<SpeakerOperationReceipt> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(operationId))
-      throw new CommandError("invalid_request", "external-speakers.operation_id: expected canonical UUID");
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    const value = await this.http<unknown>(this.url(speakerPath(scope) + `/operations/${operationId}`), "GET", undefined,
-      15000, "application/json", crypto.randomUUID(), undefined, signal, false, undefined, true);
-    validateSpeakerOperation(value, scope, operationId, { historical: true });
-    return value;
+  revealExternalSpeakerKey(scope: SpeakerScope, identity: string, signal: AbortSignal): Promise<SpeakerKey> {
+    return this.userResources.revealExternalSpeakerKey(scope, identity, signal);
   }
-  async revealExternalSpeakerKey(scope: SpeakerScope, identity: string, signal: AbortSignal): Promise<SpeakerKey> {
-    if (!validSpeakerIdentity(identity)) throw new CommandError("invalid_request", "external-speakers.identity: invalid identity");
-    const value = await this.speakerRequest<unknown>(scope, "POST", { identity }, signal, true);
-    validateSpeakerKey(value);
-    if (value.identity !== identity) throw new CommandError("invalid_result", "external-speakers.key: identity mismatch");
-    return value;
+  readCitation(request: CitationRequest, signal: AbortSignal): Promise<Blob> {
+    return this.userResources.readCitation(request, signal);
   }
-  async readCitation(request: CitationRequest, signal: AbortSignal): Promise<Blob> {
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    return this.http<Blob>(this.url(citationPath(request)), "GET", undefined,
-      CITATION_TIMEOUT_MS, "application/json", undefined, undefined, signal, true);
+  readQuestionImage(request: QuestionImageRequest, leaseId: string | undefined, signal: AbortSignal): Promise<Blob> {
+    return this.userResources.readQuestionImage(request, leaseId, signal);
   }
-  async readQuestionImage(
-    request: QuestionImageRequest,
-    leaseId: string | undefined,
-    signal: AbortSignal,
-  ): Promise<Blob> {
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    const blob = await this.http<Blob>(this.url(questionImagePath(request)), "GET", undefined,
-      CITATION_TIMEOUT_MS, "application/json", undefined, undefined, signal, true, leaseId);
-    if (!blob.type.startsWith("image/"))
-      throw new CommandError("unsupported_image", "Question reference is not a supported raster image");
-    return blob;
+  uploadImage(sessionId: string, file: File) {
+    return this.userResources.uploadImage(sessionId, file, this.applicationFrameBytes === undefined ? 120_000 : undefined);
   }
-  async uploadImage(sessionId: string, file: File) {
-    if (this.httpPending.size + this.pending.size >= MAX_PENDING)
-      throw new CommandError("overloaded", "Too many pending requests");
-    return this.http<{
-      attachment_id: string;
-      media_type: string;
-      bytes: number;
-      width: number;
-      height: number;
-    }>(
-      this.url(`api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`),
-      "POST",
-      file,
-      120000,
-      file.type,
-    );
+  fetchMessageImage(url: string): Promise<Response> {
+    return this.userResources.fetchMessageImage(url);
+  }
+  readFrozenPromptRaw(sessionId: string, lineage: string, epoch: number, signal: AbortSignal): Promise<Response> {
+    return this.userResources.readFrozenPromptRaw(sessionId, lineage, epoch, signal);
+  }
+  libraryQuota(userId: string) {
+    return this.userResources.libraryQuota(userId);
+  }
+  readDashboardReport<E extends keyof import("./dashboard-usage").DashboardReports>(
+    userId: string,
+    route: E,
+    query: URLSearchParams,
+    signal?: AbortSignal,
+  ): Promise<import("./dashboard-usage").DashboardReports[E]> {
+    return this.userResources.readDashboardReport(userId, route, query, signal);
+  }
+  readAccountPreferences(owner: string, signal?: AbortSignal) {
+    return this.userResources.readAccountPreferences(owner, signal);
+  }
+  saveAccountPreferences(
+    owner: string,
+    payload: import("./account-preferences").SaveAccountPreferences,
+    signal?: AbortSignal,
+  ) {
+    return this.userResources.saveAccountPreferences(owner, payload, signal);
+  }
+  listRelayKeys(owner: string, signal?: AbortSignal) {
+    return this.userResources.listRelayKeys(owner, signal);
+  }
+  createRelayKey(owner: string, payload: import("./relay-keys").RelayKeyConfig) {
+    return this.userResources.createRelayKey(owner, payload);
+  }
+  editRelayKey(
+    owner: string,
+    id: string,
+    payload: Partial<import("./relay-keys").RelayKeyConfig> & { expected_revision: number },
+  ) {
+    return this.userResources.editRelayKey(owner, id, payload);
+  }
+  revokeRelayKey(owner: string, id: string, expected_revision: number) {
+    return this.userResources.revokeRelayKey(owner, id, expected_revision);
+  }
+  libraryList(
+    userId: string,
+    filters?: {
+      source_kind?: string;
+      session_id?: string;
+      project_id?: string;
+      q?: string;
+    },
+  ) {
+    return this.userResources.libraryList(userId, filters);
+  }
+  libraryUpload(
+    userId: string,
+    file: File,
+    opts?: {
+      title?: string;
+      mountSessionId?: string;
+      mountProjectId?: string;
+    },
+  ) {
+    return this.userResources.libraryUpload(userId, file, opts);
+  }
+  libraryCreateJson(
+    userId: string,
+    body: {
+      title?: string;
+      target?: import("./library").PersonalLibraryShortcutTarget;
+      media_type?: string;
+      text?: string;
+      base64?: string;
+      mount_session_id?: string;
+      mount_project_id?: string;
+    },
+  ) {
+    return this.userResources.libraryCreateJson(userId, body);
+  }
+  libraryUpdate(
+    userId: string,
+    refId: string,
+    body: {
+      expected_revision?: string;
+      title?: string;
+      media_type?: string;
+      text?: string;
+      base64?: string;
+      target?: import("./library").PersonalLibraryShortcutTarget;
+    },
+  ) {
+    return this.userResources.libraryUpdate(userId, refId, body);
+  }
+  libraryDelete(userId: string, refId: string) {
+    return this.userResources.libraryDelete(userId, refId);
+  }
+  libraryMountSession(userId: string, refId: string, sessionId: string, mount: boolean) {
+    return this.userResources.libraryMountSession(userId, refId, sessionId, mount);
+  }
+  libraryMountProject(userId: string, refId: string, projectId: string, mount: boolean) {
+    return this.userResources.libraryMountProject(userId, refId, projectId, mount);
+  }
+  libraryReadBlob(
+    userId: string,
+    refId: string,
+    hint?: { sessionId?: string; projectId?: string },
+    signal?: AbortSignal,
+  ) {
+    return this.userResources.libraryReadBlob(userId, refId, hint, signal);
   }
   private async observe<T>(
     method: string,
@@ -1991,8 +1408,9 @@ export class ApiClient {
     timeout: number,
     request_id: string,
   ): Promise<T> {
-    const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN)
+    const writer = this.writer;
+    const reader = this.reader;
+    if (!writer || !reader || this.socket?.readyState !== WebSocket.OPEN)
       return Promise.reject(
         new CommandError(
           "disconnected",
@@ -2005,56 +1423,43 @@ export class ApiClient {
         new CommandError("limit_exceeded", "Too many pending commands", true),
       );
     const body = encodeCommand(method, params, request_id);
-    if (
-      new TextEncoder().encode(body).byteLength > this.commandBytes ||
-      socket.bufferedAmount > MAX_FRAME
-    )
+    const limit = this.applicationFrameBytes;
+    if (limit === undefined && !fitsFrame(body, this.commandBytes))
       return Promise.reject(
-        new CommandError(
-          "limit_exceeded",
-          "Command exceeds the connection budget",
-        ),
+        new CommandError("limit_exceeded", "Command exceeds the connection budget"),
       );
     return new Promise<T>((resolve, reject) => {
       const mutation = MUTATIONS.has(method);
-      const timer = setTimeout(() => {
-        this.pending.delete(request_id);
-        reject(
-          new CommandError(
+      const pending: Pending = { resolve, reject, mutation };
+      this.pending.set(request_id, pending);
+      void writer.send(body, limit).then(() => {
+        if (this.pending.get(request_id) !== pending) return;
+        pending.cancelDeadline = reader.responseDeadline(timeout, () => {
+          this.pending.delete(request_id);
+          reject(new CommandError(
             "timed_out",
             mutation
               ? "Command outcome is unknown. Reconcile the receipt before trying again."
               : "Command timed out",
             true,
             mutation,
-          ),
-        );
-      }, timeout);
-      this.pending.set(request_id, {
-        resolve,
-        reject,
-        timer,
-        mutation,
-      });
-      try {
-        socket.send(body);
-      } catch {
+          ));
+        });
+      }, () => {
+        if (this.pending.get(request_id) !== pending) return;
         this.pending.delete(request_id);
-        clearTimeout(timer);
-        reject(
-          new CommandError(
-            "disconnected",
-            "Command outcome is unknown; reconcile the receipt",
-            true,
-            mutation,
-          ),
-        );
-      }
+        reject(new CommandError(
+          "disconnected",
+          "Connection lost while sending; reconcile the receipt",
+          true,
+          mutation,
+        ));
+      });
     });
   }
   private rejectPending() {
     for (const value of this.pending.values()) {
-      clearTimeout(value.timer);
+      value.cancelDeadline?.();
       const error = new CommandError(
         "disconnected",
         value.mutation
@@ -2069,12 +1474,7 @@ export class ApiClient {
     this.pending.clear();
   }
   stop() {
-    ++this.hostEpoch;
-    this.hostProject = null;
-    this.hostTransport = null;
-    this.hostDescriptor = null;
-    this.hostGeneration = null;
-    this.closeRelay();
+    this.host.stop();
     void this.browserHosts.close();
     this.stopped = true;
     for (const controller of this.httpPending) controller.abort();
@@ -2082,21 +1482,11 @@ export class ApiClient {
     this.retry = undefined;
     const socket = this.socket;
     this.socket = null;
-    this.projectHostWatch = undefined;
+    this.writer?.stop();
+    this.writer = null;
+    this.reader?.reset();
+    this.reader = null;
     socket?.close();
     this.rejectPending();
-  }
-}
-
-/** Only absolute http(s) end-session URLs are followed. */
-export function logoutRedirect(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.toString()
-      : undefined;
-  } catch {
-    return undefined;
   }
 }

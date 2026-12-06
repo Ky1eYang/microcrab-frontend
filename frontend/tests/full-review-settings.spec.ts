@@ -103,14 +103,13 @@ test("review filtering keeps the selected model and predicate suggestions accept
   await agent.fill("custom agent / exact");
   await mode.fill("custom mode : exact");
   await dialog.getByTestId("session-permission-tab-review").click();
-  const search = dialog.getByRole("searchbox");
-  await search.fill("no-such-model");
-  const select = dialog.locator("#session-permission-review-model");
-  await expect(select).toHaveValue(
-    JSON.stringify(["provider", "model-1", "deep"]),
-  );
-  await expect(select.locator("option")).toHaveCount(2);
-  await expect(dialog.getByRole("status")).toContainText("没有匹配结果");
+  const combobox = dialog.locator("#session-permission-review-model");
+  await combobox.fill("no-such-model");
+  await expect(dialog.getByRole("listbox")).toBeVisible();
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await combobox.press("Escape");
+  await expect(combobox).toHaveValue(/Model 1/);
+  await expect(dialog.getByRole("listbox")).toHaveCount(0);
   await dialog.getByTestId("session-permission-save").click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].expected_revision).toBe(7);
@@ -261,9 +260,9 @@ for (const outcome of ["saved", "failed"] as const) {
       await route.fulfill({ json: snapshot });
     });
     await page.goto("/#session/s1");
-    await page.getByRole("button", { name: "Test User", exact: true }).click();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "会话默认设置", exact: true }).click();
+    await page.locator('.shell [data-testid="nav-dashboard"]').first().click();
+    await page.getByTestId("dashboard-nav-settings").click();
+    await page.getByTestId("console-settings-tab-defaults").click();
     const owner = page.getByTestId("owner-settings-user");
     const limit = owner.getByTestId("limit-max_rounds");
     await limit.fill("23");

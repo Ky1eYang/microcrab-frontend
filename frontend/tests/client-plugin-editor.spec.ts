@@ -5,84 +5,6 @@ import { nativeBackend } from "./native-fixture";
 import { stateInspection } from "./state-inspection-fixture";
 import type { Json } from "../src/plugins/types";
 
-for (const intent of ["selection", "back"] as const) {
-  test(`plugin manager ${intent} guards dirty settings drafts`, async ({
-    page,
-  }) => {
-    const backend = await editorBackend(page);
-    await page.goto("/#/session/s1/plugins");
-    const manager = page.getByTestId("client-plugins-manager");
-    await manager
-      .locator('[data-plugin-nav-id="microcrab.state-viewer"]')
-      .click();
-    const surface = manager.getByTestId("plugin-setting-surface");
-    await expect(action(surface, "edit")).toBeVisible();
-    const values = await begin(surface);
-    values.owned = "manager draft survives guarded intent";
-    await fill(surface, values);
-    await editor(surface).evaluate(element => element.setAttribute("data-stable-editor", "original"));
-    const search = manager.getByRole("searchbox", { name: "搜索插件名称、ID 或描述…", exact: true });
-    await search.fill("does-not-match-selected-plugin");
-    await expect(editor(surface)).toHaveAttribute("data-stable-editor", "original");
-    await expect(manager.locator('[data-plugin-nav-id="microcrab.state-viewer"]')).toBeVisible();
-    await search.fill("");
-    await expect(manager.getByRole("button", { name: "展开", exact: true })).toHaveCount(0);
-    const navigate = () =>
-      intent === "selection"
-        ? manager.locator('[data-plugin-nav-id="microcrab.mcp-bridge"]').click()
-        : manager.getByRole("button", { name: "返回", exact: true }).click();
-    await navigate();
-    await expect(action(surface, "discard")).toBeVisible();
-    await action(surface, "keepEditing").click();
-    await expect(editor(surface)).toBeVisible();
-    await navigate();
-    await action(surface, "discard").click();
-    if (intent === "selection")
-      await expect(
-        manager.locator('article[data-plugin-id="microcrab.mcp-bridge"]'),
-      ).toBeVisible();
-    else await expect(manager).toHaveCount(0);
-    expect(backend.writes).toHaveLength(0);
-  });
-}
-
-test("plugin manager pending settings save vetoes selection and back", async ({
-  page,
-}) => {
-  const backend = await editorBackend(page);
-  await page.goto("/#/session/s1/plugins");
-  const manager = page.getByTestId("client-plugins-manager");
-  await manager
-    .locator('[data-plugin-nav-id="microcrab.state-viewer"]')
-    .click();
-  const surface = manager.getByTestId("plugin-setting-surface");
-  await expect(action(surface, "edit")).toBeVisible();
-  const values = await begin(surface);
-  values.owned = "one pending manager operation";
-  await fill(surface, values);
-  const release = backend.hold();
-  try {
-    await save(surface);
-    await expect.poll(() => backend.writes.length).toBe(1);
-    await manager
-      .locator('[data-plugin-nav-id="microcrab.mcp-bridge"]')
-      .click();
-    await manager.getByRole("button", { name: "返回", exact: true }).click();
-    await expect(manager.getByRole("button", { name: "展开", exact: true })).toHaveCount(0);
-    await expect(editor(surface)).toBeVisible();
-    await expect(
-      manager.locator('article[data-plugin-id="microcrab.state-viewer"]'),
-    ).toBeVisible();
-    await expect(page.getByTestId("plugin-workspace-dialog")).toHaveCount(0);
-    release();
-    await saved(surface);
-    await expect(manager).toBeVisible();
-    expect(backend.writes).toHaveLength(1);
-  } finally {
-    release();
-  }
-});
-
 type ScopedWrite = {
   name: string;
   value: Json;
@@ -453,7 +375,7 @@ test("invalid JSON, duplicate keys and unauthorized root diffs retain exact draf
   let text = await fill(viewer, illegal);
   await failure(viewer, /framework: Framework State is read-only/, text);
   expect(backend.writes).toHaveLength(0);
-  const deletion = { ...original, owned: "still authorized" };
+  const deletion: Record<string, Json> = { ...original, owned: "still authorized" };
   delete deletion.delegated;
   text = await fill(viewer, deletion);
   await failure(viewer, /delegated:.*Only the Client owner may delete/, text);
@@ -612,7 +534,6 @@ test("simultaneous sidebar and expanded editors keep separate full-State drafts 
 
 test("pending HTTP receipt blocks close and success waits for atomic completion; Worker disable revokes authority immediately", async ({
   page,
-  baseURL,
 }) => {
   const backend = await editorBackend(page);
   await page.route("**/src/main.tsx", async (route) => {

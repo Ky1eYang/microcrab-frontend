@@ -83,6 +83,37 @@ export function useAppFields<K extends keyof AppState>(keys: readonly K[]) {
   );
   return { state, dispatch };
 }
+const EMPTY_SUBSCRIBE = () => () => {};
+const ZERO_EPOCH = () => 0;
+
+export function useImageRetryBridge(): {
+  retryEpoch: number;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
+} {
+  const ctx = useContext(AppContext);
+  const store = ctx?.store;
+  const getEpoch = useCallback(
+    () => store?.getSnapshot().imageRetryEpoch ?? 0,
+    [store],
+  );
+  const retryEpoch = useSyncExternalStore(
+    store ? store.subscribe : EMPTY_SUBSCRIBE,
+    store ? getEpoch : ZERO_EPOCH,
+    ZERO_EPOCH,
+  );
+  const dispatch = ctx?.dispatch;
+  const onCanonicalLoaded = useMemo(
+    () =>
+      dispatch
+        ? (fallbackUrl: string) => {
+            void dispatch({ type: "CanonicalImageLoaded", fallbackUrl });
+          }
+        : undefined,
+    [dispatch],
+  );
+  return { retryEpoch, onCanonicalLoaded };
+}
+
 export function useApp() {
   const { store, dispatch } = useAppContext();
   const state = useSyncExternalStore(

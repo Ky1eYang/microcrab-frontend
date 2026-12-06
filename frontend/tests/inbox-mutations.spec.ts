@@ -6,11 +6,11 @@ import { connectHostUI } from "./host-fixture";
 const input = {
   variables: { set: {}, remove: [] },
   parts: [
-    { type: "text", text: " exact pending input\n" },
+    { type: "text" as const, text: " exact pending input\n" },
     {
-      type: "image",
+      type: "image" as const,
       source: {
-        type: "data",
+        type: "data" as const,
         media_type: "image/png",
         data: Array.from(
           Buffer.from(
@@ -22,8 +22,8 @@ const input = {
     },
   ],
 };
-const item = { id: 7, revision: 3, claimed: false, mode: "queue", input };
-const inbox = {
+const item = { id: 7, revision: 3, claimed: false, mode: "queue" as const, input };
+const inbox: import("../src/client/types").NativeInbox = {
   inbox_id: "incarnation-one",
   items: [item],
   paused: true,
@@ -42,7 +42,7 @@ for (const action of ["take", "remove"] as const)
       extraMethods: ["inbox.update", "inbox.remove"],
       inboxTurn: async (command) => {
         await held;
-        backend.snapshot().inbox.items = [];
+        backend.snapshot().inbox!.items = [];
         backend.publish(backend.snapshot());
         return {
           id: command.params.operation_id,
@@ -438,8 +438,13 @@ test("CAS update preserves all input fields and failed inbox receipts never crea
             id: String(index),
             session_id: "s1",
             method,
-            status: "failed",
+            status: "failed" as const,
+            version: 1,
+            revision: 1,
+            owner: "u1",
+            payload_hash: "h",
             result: { error: { message: "CAS changed" } },
+            created_at_ms: 1,
             updated_at_ms: 1,
           })),
         },
@@ -486,7 +491,7 @@ test("retrieved input waits beside a changed main draft and restores only on exp
     extraMethods: ["inbox.remove"],
     inboxTurn: async (command) => {
       await held;
-      backend.snapshot().inbox.items = [];
+      backend.snapshot().inbox!.items = [];
       backend.publish(backend.snapshot());
       return {
         id: command.params.operation_id,
@@ -537,12 +542,17 @@ test("consumed pending input failure stays visible after its queue row disappear
   const backend = await nativeBackend(page, {
     extraMethods: ["inbox.remove"],
     inboxTurn: async (command) => {
-      backend.snapshot().inbox.items = [];
+      backend.snapshot().inbox!.items = [];
       const failure = {
         id: command.params.operation_id,
         session_id: "s1",
         method: "inbox.remove",
-        status: "failed",
+        status: "failed" as const,
+        version: 1,
+        revision: 1,
+        owner: "u1",
+        payload_hash: "h",
+        created_at_ms: 1,
         updated_at_ms: 1,
         result: {
           error: {
@@ -582,7 +592,7 @@ test("queued force-send steers the existing row only while the turn is running",
   const backend = await nativeBackend(page, {
     extraMethods: ["inbox.update", "inbox.remove"],
     inboxTurn: async (command) => {
-      const current = backend.snapshot().inbox;
+      const current = backend.snapshot().inbox!;
       current.items[0] = {
         ...current.items[0],
         revision: 4,
@@ -593,7 +603,11 @@ test("queued force-send steers the existing row only while the turn is running",
         id: command.params.operation_id,
         session_id: "s1",
         method: "inbox.update",
-        status: "completed",
+        status: "completed" as const,
+        version: 1,
+        owner: "u1",
+        payload_hash: "h",
+        updated_at_ms: 1,
         result: { inbox_id: current.inbox_id, item: current.items[0] },
       };
     },

@@ -247,7 +247,7 @@ export const SCENARIOS: Record<string, Scenario> = {
       // Stop is visible during optimistic submission, before the shim delivers
       // turn.queue. Stage model events only after canonical input admission.
       const deadline = performance.now() + 8000;
-      let admission;
+      let admission: any;
       for (;;) {
         admission = b.commands.find((c: any) => c.method === "turn.queue");
         if (

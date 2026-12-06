@@ -37,6 +37,12 @@ export function ToolDiagnostic({
         diagnosticText(diagnostic.reason) !== diagnosticText(summary) && (
           <p>{diagnosticText(diagnostic.reason)}</p>
         )}
+      {diagnostic.user_reason && (
+        <p className="tool-diagnostic-user-reason" data-testid="tool-diagnostic-user-reason">
+          <strong>{t("permission.userDenialReasonLabel")}: </strong>
+          <span>{diagnosticText(diagnostic.user_reason, 1024)}</span>
+        </p>
+      )}
       <dl className="execution-metadata">
         <dt>{t("failure.code", { value: "" })}</dt>
         <dd>{diagnosticText(diagnostic.code, 128)}</dd>

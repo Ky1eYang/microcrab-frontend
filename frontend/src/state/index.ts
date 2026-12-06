@@ -6,6 +6,7 @@ export {
   useAppSelector,
   useAppFields,
   useClientPlugins,
+  useImageRetryBridge,
 } from "./context";
 export { AppStore } from "./store";
 export * from "./model";

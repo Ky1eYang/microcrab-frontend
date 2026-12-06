@@ -1,11 +1,11 @@
 import { CommandError } from "../client/errors";
 import { failureText } from "../client/failure";
 import { parseStateInspection } from "../client/state-inspection";
+import { isPluginSettingsLocation } from "../client/plugin-settings-location";
 import { isPluginDrawerViewport } from "../client/viewport";
 import { PluginRegistry } from "../plugins/registry";
-import { parseToolRequest } from "../plugins/tool-hub";
+import { parseToolRequest, supportsShortPluginArtifacts } from "../plugins/tool-hub";
 import type { ClientToolDefinition } from "../client/client-tools";
-import { supportsShortPluginArtifacts } from "../plugins/tool-schema-compatibility";
 import type { ClientInvocation } from "../client/client-tool-controller";
 import type { HostEffect, Json, PluginRegistryAPI } from "../plugins/types";
 import type { AppState, NativePart } from "../client/types";
@@ -23,6 +23,7 @@ export class ClientPlugins {
   private scope = "";
   private session: string | null | undefined;
   private environment = "";
+  private visibilityState?: AppState;
   private summaries = "";
   private shortArtifactReferences = true;
   private settledPending = new Map<string, Json>();
@@ -111,59 +112,7 @@ export class ClientPlugins {
           definition.name === "plugin" &&
           supportsShortPluginArtifacts(definition.parameters),
       );
-    const selectedTab = state.sessionPluginTab;
-    const tabVisible =
-      state.page === "conversation" &&
-      !!selectedTab &&
-      selectedTab.sessionId === state.sessionId &&
-      !(
-        state.popup.type === "subagentDetail" &&
-        state.popup.parentId === state.sessionId
-      ) &&
-      !!this.registry
-        ?.getSnapshot()
-        .some(
-          (entry) =>
-            entry.manifest.id === selectedTab.pluginId &&
-            entry.manifest.targets.includes("session-tab") &&
-            this.registry?.isEnabled(entry.manifest.id, state.sessionId),
-        );
-    const rightRailActive =
-      state.page === "conversation" &&
-      Boolean(state.sessionId) &&
-      !!this.registry
-        ?.getSnapshot()
-        .some(
-          (entry) =>
-            entry.manifest.targets.includes("sidebar") &&
-            this.registry?.isEnabled(entry.manifest.id, state.sessionId) &&
-            entry.status !== "disabled",
-        );
-    const targetVisible =
-      tabVisible ||
-      state.pluginWorkspace?.type === "view" ||
-      state.page === "plugin" ||
-      state.page === "plugins" ||
-      (rightRailActive &&
-        (isPluginDrawerViewport()
-          ? state.rightOverlayOpen
-          : !state.rightRailCollapsed));
-    const environment = JSON.stringify([
-      state.resolvedLocale,
-      state.resolvedTheme,
-      targetVisible,
-    ]);
-    if (this.registry && this.environment !== environment) {
-      this.environment = environment;
-      this.registry.setEnvironment({
-        locale: state.resolvedLocale,
-        theme: state.resolvedTheme,
-        target_visible: targetVisible,
-      });
-      this.registry.observe("visibility-change", {
-        visible: targetVisible,
-      });
-    }
+    this.visibilityState = state;
     const summaries = JSON.stringify([
       state.sessions.map((session) => ({
         id: session.id,
@@ -212,6 +161,7 @@ export class ClientPlugins {
           if (registry === this.registry && ticket === this.syncRevision) {
             this.syncedSession = state.sessionId;
             this.initializing = false;
+            if (this.visibilityState) this.syncVisibility(this.visibilityState);
             this.publish();
           }
         },
@@ -224,6 +174,62 @@ export class ClientPlugins {
           }
         },
       );
+    }
+    this.syncVisibility(state);
+  }
+  private syncVisibility(state: AppState) {
+    const selectedTab = state.sessionPluginTab;
+    const tabVisible =
+      state.page === "conversation" &&
+      !!selectedTab &&
+      selectedTab.sessionId === state.sessionId &&
+      !(
+        state.popup.type === "subagentDetail" &&
+        state.popup.parentId === state.sessionId
+      ) &&
+      !!this.registry
+        ?.getSnapshot()
+        .some(
+          (entry) =>
+            entry.manifest.id === selectedTab.pluginId &&
+            entry.manifest.targets.includes("session-tab") &&
+            this.registry?.isEnabled(entry.manifest.id, state.sessionId),
+        );
+    const rightRailActive =
+      state.page === "conversation" &&
+      Boolean(state.sessionId) &&
+      !!this.registry
+        ?.getSnapshot()
+        .some(
+          (entry) =>
+            entry.manifest.targets.includes("sidebar") &&
+            this.registry?.isEnabled(entry.manifest.id, state.sessionId) &&
+            entry.status !== "disabled",
+        );
+    const targetVisible =
+      tabVisible ||
+      state.pluginWorkspace?.type === "view" ||
+      state.page === "plugin" ||
+      (isPluginSettingsLocation(state) && this.isReadyFor(state.sessionId)) ||
+      (rightRailActive &&
+        (isPluginDrawerViewport()
+          ? state.rightOverlayOpen
+          : !state.rightRailCollapsed));
+    const environment = JSON.stringify([
+      state.resolvedLocale,
+      state.resolvedTheme,
+      targetVisible,
+    ]);
+    if (this.registry && this.environment !== environment) {
+      this.environment = environment;
+      this.registry.setEnvironment({
+        locale: state.resolvedLocale,
+        theme: state.resolvedTheme,
+        target_visible: targetVisible,
+      });
+      this.registry.observe("visibility-change", {
+        visible: targetVisible,
+      });
     }
   }
   private async effect(effect: HostEffect, generation: number): Promise<Json> {
@@ -654,6 +660,7 @@ export class ClientPlugins {
     this.syncedSession = undefined;
     this.syncRevision++;
     this.environment = "";
+    this.visibilityState = undefined;
     this.summaries = "";
     this.shortArtifactReferences = true;
     this.decorationGeneration++;

@@ -26,7 +26,7 @@ for (const targets of [
       route.fulfill({
         contentType: "application/javascript",
         body: `export const useAppStore = () => ({ getSnapshot: () => ({ sessionId: "s1" }) });
-        export const useAppFields = () => ({ state: { sessionId: "s1", resolvedLocale: "en", pluginWorkspace: null }, dispatch: async () => {} });
+        export const useAppFields = () => ({ state: { sessionId: "s1", sessions: [], resolvedLocale: "en", pluginWorkspace: null }, dispatch: async () => {} });
         export const useClientPlugins = () => ({ initializing: false, isReadyFor: id => id === "s1", error: null, registry: {
           getSnapshot: () => [window.managerPlugin], isEnabled: () => true, getHttpRequestTimeout: () => 10000
         }});`,
@@ -87,7 +87,7 @@ for (const targets of [
           import(managerPath),
         ]);
         createRoot(document.getElementById("root")!).render(
-          React.createElement(PluginsPage),
+          React.createElement(PluginsPage, { layout: "session", sessionId: "s1" }),
         );
       },
       { artifact, imports, targets },
@@ -98,12 +98,9 @@ for (const targets of [
       manager.getByRole("button", { name: /^(Expand|展开)$/ }),
     ).toHaveCount(0);
     await expect(manager.getByTestId("plugins-restore-bundled")).toHaveCount(0);
-    await expect(manager.locator(".client-plugin-nav-hash")).toHaveText(
-      artifact,
-    );
-    await expect(manager.locator(".client-plugin-hash-value")).toHaveText(
-      artifact,
-    );
+    const shortArtifact = `${artifact.slice(0, 16)}…`;
+    await expect(manager.locator(".client-plugin-nav-hash")).toHaveText(shortArtifact);
+    await expect(manager.locator(".client-plugin-hash-value")).toHaveText(shortArtifact);
     await expect(manager.locator(".client-plugin-import-list > li")).toHaveText(
       imports,
     );

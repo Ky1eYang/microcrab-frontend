@@ -201,6 +201,36 @@ test("foreground expiry preserves the conversation and draft with immediate sign
   ).toBeNull();
 });
 
+test("same-owner authentication return restores the Session manager and draft", async ({ page }) => {
+  await nativeBackend(page);
+  await page.goto("/#/session/s1");
+  await connectHostUI(page);
+  const composer = page.getByTestId("composer").locator("textarea");
+  await composer.fill("manager return draft");
+  const management = page.getByRole("tab", { name: "插件管理", exact: true });
+  await management.click();
+  await expect(page).toHaveURL(/\/session\/s1\/plugins$/);
+  await page.route("**/api/auth/session", (route) => route.fulfill({
+    status: 401,
+    json: { error: { code: "unauthenticated", message: "Sign in" } },
+  }));
+  await page.route("**/api/auth/login", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<h1>Fixture identity provider</h1>",
+  }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("heading", { name: "Fixture identity provider" })).toBeVisible();
+  await page.unroute("**/api/auth/session");
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/session\/s1\/plugins$/);
+  await expect(management).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("client-plugins-manager")).toBeVisible();
+  await expect(composer).toHaveValue("manager return draft");
+  await expect(composer).toBeHidden();
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
+  await expect(composer).toBeVisible();
+});
+
 test("HTTP 401 publishes authentication failure even when the body is unreadable", async ({
   page,
 }) => {

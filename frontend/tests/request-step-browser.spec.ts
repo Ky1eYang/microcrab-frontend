@@ -4,7 +4,7 @@ import { nativeBackend } from "./native-fixture";
 const messages = [
   {
     id: "u",
-    role: "user",
+    role: "user" as const,
     text: "Inspect one step",
     parts: [],
     tool_calls: [],
@@ -12,7 +12,7 @@ const messages = [
   },
   {
     id: "a",
-    role: "assistant",
+    role: "assistant" as const,
     text: null,
     parts: [],
     tool_calls: [{ id: "c", name: "pwsh", arguments: { command: "Get-Date" } }],
@@ -20,7 +20,7 @@ const messages = [
   },
   {
     id: "t",
-    role: "tool",
+    role: "tool" as const,
     text: "date",
     parts: [],
     tool_calls: [],

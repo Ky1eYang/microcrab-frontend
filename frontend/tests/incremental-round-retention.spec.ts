@@ -170,7 +170,7 @@ test("resync retains exact execution-backed tool rows but rejects raw or conflic
   tool("retained");
   const row = t.blocks.find((b) => b.callId === "retained")!;
   tool("wrong-execution");
-  t.blocks.find((b) => b.callId === "wrong-execution")!.execution.call_id =
+  (t.blocks.find((b) => b.callId === "wrong-execution")!.execution as { call_id?: string }).call_id =
     "another-call";
   observe(t, 2, "tool_call_delta", {
     index: 0,

@@ -7,7 +7,70 @@ interface ImageItem {
   id: string;
   name?: string;
   url?: string;
+  fallbackUrl?: string;
   sourceOmitted?: boolean;
+}
+
+function useResilientImageSource({
+  url,
+  fallbackUrl,
+  retryEpoch = 0,
+  sourceOmitted = false,
+  onCanonicalLoaded,
+}: {
+  url?: string;
+  fallbackUrl?: string;
+  retryEpoch?: number;
+  sourceOmitted?: boolean;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
+}) {
+  const canonicalUrl =
+    url && url !== fallbackUrl && !url.startsWith("blob:") ? url : undefined;
+  const [loadedUrl, setLoadedUrl] = useState<string>();
+  const [failed, setFailed] = useState<{ url: string; epoch: number }>();
+
+  useEffect(() => {
+    if (sourceOmitted || !canonicalUrl || !fallbackUrl) return;
+    let active = true;
+    const probe = new Image();
+    probe.referrerPolicy = "no-referrer";
+    probe.onload = () => {
+      if (!active) return;
+      setLoadedUrl(canonicalUrl);
+    };
+    probe.onerror = () => {
+      // Keep fallbackUrl visible; next retryEpoch re-runs this probe.
+    };
+    probe.src = canonicalUrl;
+    return () => {
+      active = false;
+      probe.onload = null;
+      probe.onerror = null;
+    };
+  }, [canonicalUrl, fallbackUrl, retryEpoch, sourceOmitted]);
+
+  useEffect(() => {
+    if (canonicalUrl && fallbackUrl && loadedUrl === canonicalUrl) {
+      onCanonicalLoaded?.(fallbackUrl);
+    }
+  }, [canonicalUrl, fallbackUrl, loadedUrl, onCanonicalLoaded]);
+
+  if (fallbackUrl && loadedUrl !== canonicalUrl) {
+    return {
+      displayUrl: fallbackUrl,
+      unavailable: Boolean(sourceOmitted && !url),
+      reportError: undefined,
+    };
+  }
+  const activeUrl = canonicalUrl ?? url;
+  const hasFailed = failed?.url === activeUrl && failed?.epoch === retryEpoch;
+  return {
+    displayUrl: activeUrl,
+    unavailable: sourceOmitted || !activeUrl || hasFailed,
+    reportError: activeUrl
+      ? () => setFailed({ url: activeUrl, epoch: retryEpoch })
+      : undefined,
+  };
 }
 
 function imageName(image: ImageItem) {
@@ -31,14 +94,24 @@ function ImagePreview({
   image,
   opener,
   onClose,
+  retryEpoch = 0,
+  onCanonicalLoaded,
 }: {
-  image: ImageItem & { url: string };
+  image: ImageItem;
   opener: HTMLElement;
   onClose: () => void;
+  retryEpoch?: number;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const [failedUrl, setFailedUrl] = useState<string>();
+  const { displayUrl, unavailable, reportError } = useResilientImageSource({
+    url: image.url,
+    fallbackUrl: image.fallbackUrl,
+    retryEpoch,
+    sourceOmitted: image.sourceOmitted,
+    onCanonicalLoaded,
+  });
 
   useEffect(() => {
     const element = dialog.current;
@@ -89,14 +162,14 @@ function ImagePreview({
         </button>
       </div>
       <div className="image-preview-content">
-        {failedUrl === image.url ? (
+        {unavailable || !displayUrl ? (
           <UnavailableImage image={image} />
         ) : (
           <img
-            src={image.url}
+            src={displayUrl}
             alt={imageName(image)}
             referrerPolicy="no-referrer"
-            onError={() => setFailedUrl(image.url)}
+            onError={reportError}
             data-testid="image-preview-original"
           />
         )}
@@ -109,18 +182,26 @@ function ImageThumbnail({
   image,
   onPreview,
   onRemove,
+  retryEpoch = 0,
+  onCanonicalLoaded,
 }: {
   image: ImageItem;
   onPreview: (opener: HTMLElement) => void;
   onRemove?: () => void;
+  retryEpoch?: number;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
 }) {
-  const [failedUrl, setFailedUrl] = useState<string>();
-  const unavailable =
-    image.sourceOmitted || !image.url || failedUrl === image.url;
+  const { displayUrl, unavailable, reportError } = useResilientImageSource({
+    url: image.url,
+    fallbackUrl: image.fallbackUrl,
+    retryEpoch,
+    sourceOmitted: image.sourceOmitted,
+    onCanonicalLoaded,
+  });
   const name = imageName(image);
   return (
     <div className="image-attachment" role="listitem">
-      {unavailable ? (
+      {unavailable || !displayUrl ? (
         <UnavailableImage image={image} />
       ) : (
         <button
@@ -133,11 +214,10 @@ function ImageThumbnail({
           data-testid="image-preview-trigger"
         >
           <img
-            src={image.url}
+            src={displayUrl}
             alt={name}
-            loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setFailedUrl(image.url)}
+            onError={reportError}
           />
         </button>
       )}
@@ -170,19 +250,26 @@ function ImageRail({
   images,
   onRemove,
   composer = false,
+  retryEpoch = 0,
+  onCanonicalLoaded,
 }: {
   images: ImageItem[];
   onRemove?: (id: string) => void;
   composer?: boolean;
+  retryEpoch?: number;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
 }) {
   const [preview, setPreview] = useState<{ id: string; opener: HTMLElement }>();
   // Resolve against current props; the owner retains URL lifetime responsibility.
   const selected = images.find((image) => image.id === preview?.id);
+  const selectedHasSource = Boolean(
+    selected && (selected.fallbackUrl || (selected.url && !selected.sourceOmitted)),
+  );
   useEffect(() => {
-    if (preview && (!selected?.url || selected.sourceOmitted)) {
+    if (preview && !selectedHasSource) {
       setPreview(undefined);
     }
-  }, [preview, selected]);
+  }, [preview, selectedHasSource]);
   if (!images.length) return null;
   return (
     <>
@@ -197,14 +284,18 @@ function ImageRail({
             image={image}
             onPreview={(opener) => setPreview({ id: image.id, opener })}
             onRemove={onRemove ? () => onRemove(image.id) : undefined}
+            retryEpoch={retryEpoch}
+            onCanonicalLoaded={onCanonicalLoaded}
           />
         ))}
       </div>
-      {preview && selected?.url && !selected.sourceOmitted && (
+      {preview && selected && selectedHasSource && (
         <ImagePreview
-          image={{ ...selected, url: selected.url }}
+          image={selected}
           opener={preview.opener}
           onClose={() => setPreview(undefined)}
+          retryEpoch={retryEpoch}
+          onCanonicalLoaded={onCanonicalLoaded}
         />
       )}
     </>
@@ -233,14 +324,19 @@ export function ComposerImages({
 
 export function ConversationImages({
   images,
+  retryEpoch = 0,
+  onCanonicalLoaded,
 }: {
   images: {
     partId?: string;
     mime?: string;
     url?: string;
+    fallbackUrl?: string;
     name?: string;
     sourceOmitted?: boolean;
   }[];
+  retryEpoch?: number;
+  onCanonicalLoaded?: (fallbackUrl: string) => void;
 }) {
   return (
     <ImageRail
@@ -248,6 +344,8 @@ export function ConversationImages({
         ...image,
         id: image.partId || `image-${index}`,
       }))}
+      retryEpoch={retryEpoch}
+      onCanonicalLoaded={onCanonicalLoaded}
     />
   );
 }

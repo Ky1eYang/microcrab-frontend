@@ -159,11 +159,11 @@ test("registry content publication renders one node and leaves the structural li
     const root = ReactDOM.createRoot(document.getElementById("probe")!);
     ReactDOMCore.flushSync(() =>
       root.render(
-        React.createElement(
-          ConversationRegistryProvider,
-          { registry, locale: "zh-CN" },
-          React.createElement(List),
-        ),
+        React.createElement(ConversationRegistryProvider, {
+          registry,
+          locale: "zh-CN",
+          children: React.createElement(List),
+        }),
       ),
     );
     await new Promise<void>((resolve) =>

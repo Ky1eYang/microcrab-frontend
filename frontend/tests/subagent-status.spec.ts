@@ -3,7 +3,6 @@ import { applySnapshot } from "../src/client/projector";
 import { childDisplayStatus } from "../src/features/tool-status";
 import { nativeBackend } from "./native-fixture";
 import { subagentSnapshot } from "./subagent-fixture";
-import type { NativeExecution, NativeSnapshot } from "../src/client/types";
 
 test("child display mapping keeps cancelled/interrupted distinct and never infers success", () => {
   expect(childDisplayStatus(undefined)).toBe("unknown");

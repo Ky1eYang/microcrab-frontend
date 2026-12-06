@@ -71,7 +71,16 @@ function SessionRow({
     !state.isCreatingSession &&
     !state.compactInflight &&
     !state.modelSelectionPending;
-  const act = (type: string) => dispatch({ type, value: session.id });
+  const act = (
+    type:
+      | "Attach"
+      | "OpenRename"
+      | "OpenDelete"
+      | "OpenMenu"
+      | "ForkSession"
+      | "OpenCompact"
+      | "OpenArchive",
+  ) => dispatch({ type, value: session.id });
   return (
     <div
       className="session-item-row"
@@ -81,11 +90,6 @@ function SessionRow({
       aria-busy={loading}
       data-menu-open={menu}
       onClick={() => {
-        if (session.reachable === false)
-          dispatch({
-            type: "WarnUnreachableWorkspace",
-            value: session.directory || title,
-          });
         act("Attach");
         onPick?.();
       }}
@@ -230,6 +234,7 @@ export function SessionRail() {
     "menuProject",
     "menuSession",
     "page",
+    "pendingSessionCreation",
     "railCollapsed",
     "resolvedLocale",
     "sessionId",
@@ -237,7 +242,12 @@ export function SessionRail() {
   ]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [expandedMore, setExpandedMore] = useState<Set<string>>(new Set());
-  const emit = (type: string, value?: unknown) => dispatch({ type, value });
+  const emit = (action: import("../client/types").AppAction["type"], value?: string) =>
+    dispatch(
+      value === undefined
+        ? ({ type: action } as import("../client/types").AppAction)
+        : ({ type: action, value } as import("../client/types").AppAction),
+    );
   const narrow = useNarrowViewport();
   const drawerOpen = useRailDrawerOpen();
   const setDrawerOpen = (value: boolean) => setRailDrawerOpen(value);
@@ -256,7 +266,6 @@ export function SessionRail() {
       if (state.menuProject) emit("CloseProjectMenu");
     }
     wasDrawer.current = drawerActive;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawerActive]);
   // Narrow layout: picking any session (including the open one) closes the drawer.
   const pickSession = () => {
@@ -269,7 +278,6 @@ export function SessionRail() {
     if (lastNav.current === navKey) return;
     lastNav.current = navKey;
     if (drawerActive) closeDrawer();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navKey]);
   useEffect(() => {
     if (!narrow) setDrawerOpen(false);
@@ -293,7 +301,6 @@ export function SessionRail() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawerActive]);
   const toggleRail = () => {
     if (narrow) {
@@ -306,6 +313,7 @@ export function SessionRail() {
       className="session-rail collapsed-rail"
       aria-label={t("rail.collapsedLabel")}
       data-testid="session-rail"
+      inert={!!state.pendingSessionCreation}
       data-collapsed="true"
     >
       <div className="rail-top-actions">
@@ -339,16 +347,6 @@ export function SessionRail() {
         </button>
         <button
           className="rail-icon-btn"
-          data-testid="rail-plugins-btn"
-          data-active={state.page === "plugins" || state.page === "plugin"}
-          title={t("rail.plugins")}
-          aria-label={t("rail.plugins")}
-          onClick={() => emit("OpenPluginsPage")}
-        >
-          <Icon name="plugin" size={18} />
-        </button>
-        <button
-          className="rail-icon-btn"
           data-testid="nav-history"
           title={t("rail.search")}
           aria-label={t("rail.search")}
@@ -373,6 +371,7 @@ export function SessionRail() {
   const sessions = state.sessions.filter(
     (s) =>
       !s.parentID &&
+      (!state.pendingSessionCreation || state.pendingSessionCreation.visibleSessionIds.has(s.id)) &&
       (!state.filter ||
         (label(s).toLowerCase().includes(state.filter.toLowerCase()) || s.id === state.filter.trim())),
   );
@@ -393,6 +392,7 @@ export function SessionRail() {
       className={`session-rail expanded-rail${drawerActive ? " rail-drawer" : ""}`}
       aria-label={t("rail.sessions")}
       data-testid="session-rail"
+      inert={!!state.pendingSessionCreation}
       data-collapsed="false"
       {...(drawerActive
         ? { role: "dialog", "aria-modal": true, tabIndex: -1 }
@@ -434,16 +434,6 @@ export function SessionRail() {
         >
           <Icon name="dashboard" size={15} />
           <span>{t("rail.dashboard")}</span>
-        </button>
-        <button
-          className="subnav-item-btn"
-          data-testid="rail-plugins-btn"
-          data-active={state.page === "plugins" || state.page === "plugin"}
-          title={t("rail.plugins")}
-          onClick={() => emit("OpenPluginsPage")}
-        >
-          <Icon name="plugin" size={15} />
-          <span>{t("rail.plugins")}</span>
         </button>
         <button
           className="subnav-item-btn"
@@ -652,8 +642,9 @@ export function SessionRail() {
                                 .writeText(path)
                                 .catch(() =>
                                   dispatch({
-                                    type: "WarnUnreachableWorkspace",
-                                    value: t("rail.clipboardUnavailable"),
+                                    type: "ShowToast",
+                                    text: t("rail.clipboardUnavailable"),
+                                    kind: "warn",
                                   }),
                                 );
                               emit("CloseProjectMenu");

@@ -14,10 +14,14 @@ export function documentLeaveSelector(
         ? undefined
         : ".right-sidebar-shell";
     case "SelectViewTab":
+      if (state.page === "conversation" && state.viewMode === "plugin-management")
+        return action.value === state.viewMode ? undefined : ".client-plugins-page";
       return state.sessionPluginTab
         ? "[data-testid='session-plugin-panel']"
         : undefined;
     case "SelectPluginTab":
+      if (state.page === "conversation" && state.viewMode === "plugin-management")
+        return ".client-plugins-page";
       return state.sessionPluginTab &&
         state.sessionPluginTab.pluginId !== action.value
         ? "[data-testid='session-plugin-panel']"
@@ -32,7 +36,9 @@ export function documentLeaveSelector(
             : undefined;
     case "OpenPlugins":
     case "OpenPluginsPage":
-      return state.page === "plugins" && !state.pluginWorkspace
+      return !state.pluginWorkspace &&
+        (state.page === "plugins" ||
+          (state.page === "conversation" && state.viewMode === "plugin-management"))
         ? undefined
         : null;
     case "OpenPlugin":
@@ -48,7 +54,7 @@ export function documentLeaveSelector(
       return state.page === "dashboard" ? undefined : null;
     case "Attach":
       return action.value === state.sessionId && state.page === "conversation"
-        ? undefined
+        ? documentLeaveSelector({ type: "SelectViewTab", value: "chat" }, state)
         : null;
     case "SetProjectSettingsTab":
       return state.popup?.type === "projectSettings" &&

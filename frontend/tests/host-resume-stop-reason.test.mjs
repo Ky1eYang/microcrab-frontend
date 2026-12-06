@@ -5,6 +5,7 @@ import { replayDisplayObservations } from "../src/client/projector.ts";
 import { timedTrajectoryBlocks } from "../src/features/trajectoryTiming.ts";
 import { ApiClient } from "../src/client/api.ts";
 import { AppStore } from "../src/state/store.ts";
+import { StoreHostController } from "../src/state/store/host-controller.ts";
 import { LIMIT_FIELDS } from "../src/client/settings.ts";
 import { wireFailure, failureText } from "../src/client/failure.ts";
 import { terminalSummary } from "../src/features/trajectoryStopReason.ts";
@@ -95,6 +96,7 @@ function readyStore(api) {
     approvedDocumentLeaves: new WeakSet(),
     lifecycle: 1,
     state: {
+      popup: { type: "none" },
       agents: [{ name: "agent" }],
       projects: [{ id: "p1", root: "/work" }],
       authSession: { authenticated: true, principal: { owner: "owner" } },
@@ -111,6 +113,21 @@ function readyStore(api) {
     },
     newChat() {},
     clearComposer() {},
+  });
+  store.host = new StoreHostController({
+    getState: () => store.state,
+    update: (value) => store.update(value),
+    getApi: () => store.api,
+    getLifecycle: () => store.lifecycle,
+    getAttaching: () => 0,
+    supports: (method) => store.supports(method),
+    call: (method, params, sessionId) => store.call(method, params, sessionId),
+    toast: () => {},
+    newChat: () => store.newChat(),
+    applyDraftAgentDefaults: () => {},
+    refreshDraftDefaults: () => {},
+    attach: () => Promise.resolve(),
+    snapshot: () => {},
   });
   return store;
 }
@@ -444,7 +461,7 @@ test("relay loss, local release and acquired-relay failure send only captured re
       revoke: false,
       relay_release: relayWitness,
     });
-    assert.equal(api.hostRelayRelease, null);
+    assert.equal(api.host.hostRelayRelease, null);
   }
 });
 

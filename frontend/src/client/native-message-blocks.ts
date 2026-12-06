@@ -9,7 +9,49 @@ import {
   toolResultExecutionId,
   toolResultOccurrence,
 } from "./tool-execution-display";
-import type { Block, NativeMessage } from "./types";
+import type { Block, BlockPayload, NativeAttachmentPart, NativeMessage } from "./types";
+
+// The wire uses a bare, lowercase MIME type with the same token rules as Core.
+const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+type ToolMedia = NonNullable<BlockPayload["mediaAttachments"]>;
+const projectedToolMedia = new WeakMap<NativeMessage, ToolMedia>();
+
+function validAttachment(part: NativeAttachmentPart): boolean {
+  const { attachment_type: type, media_type: mime, data } = part;
+  if (
+    typeof mime !== "string" || mime.length > 127 || !MIME.test(mime) || !Array.isArray(data)
+  ) return false;
+  const family = mime.slice(0, mime.indexOf("/"));
+  if (type === "binary") {
+    if (family === "audio" || family === "video" || family === "image") return false;
+  } else if ((type !== "audio" && type !== "video") || family !== type) {
+    return false;
+  }
+  for (let index = 0; index < data.length; index++) {
+    const byte = data[index];
+    if (!Object.hasOwn(data, index) || !Number.isInteger(byte) || byte < 0 || byte > 255)
+      return false;
+  }
+  return true;
+}
+
+function toolMedia(message: NativeMessage): ToolMedia | undefined {
+  let media = projectedToolMedia.get(message);
+  if (!media) {
+    media = (message.parts ?? []).flatMap((part, partIndex) => {
+      if (part?.type !== "attachment" || !validAttachment(part)) return [];
+      return [{
+        type: part.type,
+        attachment_type: part.attachment_type,
+        media_type: part.media_type,
+        data: part.data,
+        partIndex,
+      }];
+    });
+    projectedToolMedia.set(message, media);
+  }
+  return media.length ? media : undefined;
+}
 
 export function messageBlocks(
   sessionId: string,
@@ -25,11 +67,10 @@ export function messageBlocks(
     b.payload.text =
       message.text ||
       message.parts
-        .filter((p) => p.type === "text")
-        .map((p) => p.text ?? "")
+        .flatMap((p) => (p?.type === "text" ? [p.text ?? ""] : []))
         .join("\n");
     b.payload.attachments = (message.parts ?? []).flatMap((part, index) => {
-      if (part.type !== "image") return [];
+      if (part?.type !== "image") return [];
       const url = messageImageUrl(
         part.source,
         sessionId,
@@ -44,13 +85,15 @@ export function messageBlocks(
             part.media_type ??
             (part.source?.type === "data" ? part.source.media_type : undefined),
           marker: "[Image]",
-          url,
+          url: url ?? undefined,
           sourceOmitted: part.source_omitted === true || !url,
         },
       ];
     });
     if (message.role === "tool") {
       b.kind = "tool";
+      const media = toolMedia(message);
+      if (media) b.payload.mediaAttachments = media;
       b.payload.toolPresentation = message.presentation;
       b.callId = message.call_id;
       mergeDisplayExecution(

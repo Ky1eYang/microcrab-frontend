@@ -49,7 +49,11 @@ function PluginUpload({
   );
 }
 
-export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
+export function PluginsPage({ layout, sessionId }: {
+  layout: "standalone" | "dashboard" | "session";
+  sessionId: string | null;
+}) {
+  const standalone = layout === "standalone";
   const store = useAppStore();
   const plugins = useClientPlugins();
   const registry = plugins.registry;
@@ -66,11 +70,12 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  // Render precedes removal of the invoking sidebar, so retain its exact trigger.
+  // Remember the standalone manager's trigger for return navigation.
   const opener = useRef(document.activeElement);
   useEffect(() => {
-    searchInput.current?.focus({ preventScroll: true });
+    if (standalone) searchInput.current?.focus({ preventScroll: true });
     return () => {
+      if (!standalone) return;
       requestAnimationFrame(() => {
         const visible = (node: Element | null): node is HTMLElement =>
           node instanceof HTMLElement &&
@@ -81,13 +86,13 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
         const candidates = [
           opener.current,
           ...document.querySelectorAll(
-            '[data-testid="rail-plugins-btn"], [data-testid="composer"] textarea',
+            '[data-testid="nav-dashboard"], [data-testid="composer"] textarea',
           ),
         ];
         candidates.find(visible)?.focus({ preventScroll: true });
       });
     };
-  }, []);
+  }, [standalone]);
 
   const installed = registry?.getSnapshot() ?? [];
 
@@ -96,8 +101,8 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
 
   const isPluginActiveInScope = (plugin: InstalledPlugin) =>
     registry
-      ? state.sessionId
-        ? registry.isEnabled(plugin.manifest.id, state.sessionId)
+      ? sessionId
+        ? registry.isEnabled(plugin.manifest.id, sessionId)
         : plugin.enabledByDefault
       : false;
 
@@ -188,9 +193,9 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
 
   const toggleScopeEnablement = (plugin: InstalledPlugin, next: boolean) => {
     if (!registry) return;
-    if (state.sessionId) {
+    if (sessionId) {
       void run(() =>
-        registry.setEnabled(plugin.manifest.id, state.sessionId!, next),
+        registry.setEnabled(plugin.manifest.id, sessionId, next),
       );
     } else {
       void run(() => registry.setDefaultEnabled(plugin.manifest.id, next));
@@ -200,7 +205,8 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
   return (
     <section
       className="client-plugins-page"
-      data-embedded={embedded}
+      data-embedded={!standalone}
+      data-layout={layout}
       data-testid="client-plugins-manager"
       aria-busy={busy}
     >
@@ -218,7 +224,7 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                 {installed.length}
               </span>
             </div>
-            {!embedded && (
+            {standalone && (
               <button
                 type="button"
                 className="ghost-btn btn-sm"
@@ -414,7 +420,20 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                 <code className="client-plugin-hash-value">
                   {activePlugin.artifact ? artifactLabel(activePlugin.artifact) : "—"}
                 </code>
-                {activePlugin.artifact && <button type="button" className="ghost-btn" onClick={() => dispatch({ type: "CopyText", value: activePlugin.artifact })}>{t("references.copyChecksum")}</button>}
+                {activePlugin.artifact && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() =>
+                      dispatch({
+                        type: "CopyText",
+                        value: activePlugin.artifact ?? "",
+                      })
+                    }
+                  >
+                    {t("references.copyChecksum")}
+                  </button>
+                )}
               </div>
 
               {/* Row 3: Description + Contract Metadata (ID / Targets / Imports / Origins) */}
@@ -533,7 +552,7 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
               <div className="settings-card-title">
                 {t("plugins.enablementSection")}
               </div>
-              {state.sessionId ? (
+              {sessionId ? (
                 <div className="settings-row">
                   <div className="settings-row-info">
                     <div className="settings-row-label">
@@ -541,7 +560,7 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                     </div>
                     <div className="settings-row-sub">
                       {t("plugins.sessionEnabledHint")} (
-                      {sessionLabel(state.sessionId)})
+                      {sessionLabel(sessionId)})
                     </div>
                   </div>
                   <div className="settings-row-action">
@@ -550,7 +569,7 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                         type="checkbox"
                         checked={registry.isEnabled(
                           activePlugin.manifest.id,
-                          state.sessionId,
+                          sessionId,
                         )}
                         disabled={busy}
                         aria-label={t("plugins.sessionEnabled")}
@@ -559,7 +578,7 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                           void run(() =>
                             registry.setEnabled(
                               activePlugin.manifest.id,
-                              state.sessionId!,
+                              sessionId,
                               enabled,
                             ),
                           );
@@ -705,14 +724,14 @@ export function PluginsPage({ embedded = false }: { embedded?: boolean }) {
                       data-testid="plugin-setting-surface"
                     >
                       <PluginSurface
-                        key={`${state.sessionId ?? "global"}:${activePlugin.manifest.id}:${target}`}
+                        key={`${sessionId ?? "global"}:${activePlugin.manifest.id}:${target}`}
                         pluginId={activePlugin.manifest.id}
                         target={target}
                         surface={{
                           surface_id: `setting-page:${activePlugin.manifest.id}`,
                           target,
                         }}
-                        visible={!state.pluginWorkspace}
+                        visible={layout !== "dashboard" && !state.pluginWorkspace}
                       />
                     </div>
                   )}

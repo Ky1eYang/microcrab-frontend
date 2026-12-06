@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { Conversation } from "../conversation";
 import { TrajectoryView } from "../trajectory";
 import { SessionViewTabs } from "../SessionViewTabs";
+import { ChildPermissionPanel } from "./ChildPermissionPanel";
 import { childTranscript } from "../childTranscript";
 import { childText } from "../childPresentation";
 import type { NativeChildDetail } from "../../client/types";
@@ -15,12 +16,14 @@ import "../../styles/child-content.css";
 /** The normal conversation and inspector, scoped to parent-authorized read-only history. */
 export function SubAgentDetailDialog() {
   const { state, dispatch } = useApp();
-  const popup = state.popup;
+  const popup =
+    state.popup.type === "subagentDetail" ? state.popup : null;
+  if (!popup) return null;
   const sessionLabel = referenceLabels("session", [
     popup.parentId, popup.childId, ...(state.childList?.children ?? []).map((child) => child.id),
   ]);
   const detail = popup.detail as NativeChildDetail | undefined;
-  const [viewMode, setViewMode] = useState<"chat" | "trajectory">("chat");
+  const [viewMode, setViewMode] = useState<"chat" | "trajectory" | "permissions">("chat");
   const transcript = useMemo(
     () => (detail ? childTranscript(detail) : createTranscript()),
     [detail],
@@ -87,7 +90,7 @@ export function SubAgentDetailDialog() {
       data-testid="child-content-view"
     >
       <SessionViewTabs
-        modes={["chat", "trajectory"]}
+        modes={["chat", "trajectory", "permissions"]}
         viewMode={viewMode}
         onSelect={setViewMode}
         idPrefix="child-view"
@@ -124,6 +127,18 @@ export function SubAgentDetailDialog() {
                 title={childText(detail.name) || sessionLabel(popup.childId)}
               />
             )}
+          </div>
+        )}
+        {viewMode === "permissions" && (
+          <div className="conversation-chat-pane">
+            <ChildPermissionPanel
+              childId={popup.childId}
+              projection={popup.childPermission}
+              loading={popup.childPermissionLoading}
+              saving={popup.childPermissionSaving}
+              saved={popup.childPermissionSaved}
+              error={popup.childPermissionError}
+            />
           </div>
         )}
       </div>

@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import {
-  applyEvent,
   applySnapshot,
   replayDisplayObservations,
   suspendPreviews,
@@ -115,10 +114,10 @@ test("graph attach reapplies exact typed execution-child bindings and preserves 
     canonical(3, "result-node", "tool-node", result),
   ]);
   expect(graphRows(transcript)[0].kind).toBe("child");
-  expect(graphRows(transcript)[0].tool.childSessionId).toBe("child");
+  expect(graphRows(transcript)[0].tool?.childSessionId).toBe("child");
   emit(transcript, chunk(4, "later", "result-node", "reasoning", "later"));
   expect(graphRows(transcript)[0].kind).toBe("child");
-  expect(graphRows(transcript)[0].tool.childSessionId).toBe("child");
+  expect(graphRows(transcript)[0].tool?.childSessionId).toBe("child");
 });
 
 test("browser labels incomplete thinking after idle without a provider terminal receipt", async ({
@@ -132,7 +131,7 @@ test("browser labels incomplete thinking after idle without a provider terminal 
   const record = chunk(1, "thought", null, "reasoning", "retained");
   backend.event("model_observation", {
     ...record.event,
-    archive_sequence: 1,
+    live_revision: 1,
     attempt_id: record.attempt_id,
   });
   await expect(page.getByTestId("think-block")).toBeVisible();

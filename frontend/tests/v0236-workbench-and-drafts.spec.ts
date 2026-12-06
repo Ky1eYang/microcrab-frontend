@@ -40,7 +40,6 @@ test("ContentDialog Payload puts exact-evidence icon toggle inside ContentViewer
 
   const inline = page.getByTestId("inline-ref-payload");
   const inlineExact = inline.getByTestId("payload-exact-toggle");
-  const inlineCopy = inline.locator(".payload-copy");
   await expect(inlineExact).toHaveAttribute("aria-pressed", "false");
   await expect(inlineExact).toHaveText("");
   const inlineGeom = await inline.locator(".payload-actions").evaluate((el) => {

@@ -47,40 +47,9 @@
 
 .recent-sessions-switch {
   flex: none;
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--bg-subtle);
+  align-self: center;
 }
 
-.recent-sessions-switch > button {
-  min-height: 24px;
-  padding: 0 var(--sp-2);
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-
-.recent-sessions-switch > button:hover {
-  color: var(--text);
-}
-
-.recent-sessions-switch > button[aria-pressed="true"] {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  color: var(--text);
-  box-shadow: var(--shadow-card);
-}
-
-.recent-sessions-switch > button:focus-visible,
 .recent-session-card:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

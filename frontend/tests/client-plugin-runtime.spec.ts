@@ -637,7 +637,7 @@ test("network adapter permits declared same-origin HTTP and bounds real WebSocke
   await page.routeWebSocket("wss://plugin-network.example/socket", (socket) => {
     socket.onMessage((message) => socket.send(message));
     socket.onClose((code) => {
-      closes.push(code);
+      closes.push(code ?? 0);
     });
   });
   await page.goto("/");

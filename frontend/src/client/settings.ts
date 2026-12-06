@@ -8,10 +8,6 @@ import { isRecord, validatePermission } from "./permissions";
 
 export const LIMIT_FIELDS = [
   "max_rounds",
-  "max_tool_calls_per_round",
-  "max_context_bytes",
-  "max_tool_output_bytes",
-  "max_tool_image_bytes",
   "max_output_tokens",
   "interaction_timeout_ms",
   "max_pending_executions",
@@ -23,8 +19,12 @@ export const LIMIT_FIELDS = [
   "output_buffer_bytes",
   "sleep_max_ms",
 ] as const;
-export const DEFAULT_TOOL_IMAGE_BYTES = 1024 * 1024;
-export const DEFAULT_AGENT_WASM_FUEL = 10_000_000;
+const RETIRED_LIMIT_FIELDS = [
+  "max_tool_calls_per_round",
+  "max_context_bytes",
+  "max_tool_output_bytes",
+  "max_tool_image_bytes",
+] as const;
 export type LimitField = (typeof LIMIT_FIELDS)[number];
 export type Limits = Record<LimitField, number>;
 export interface AutoCompactionPolicy {
@@ -60,7 +60,6 @@ export interface SettingsOverrides {
   review_model?: NativeModelSelection | null;
   auto_compaction?: AutoCompactionPolicy;
   auto_naming?: boolean;
-  agent_wasm_fuel?: number;
 }
 export interface SettingsValues extends Omit<
   SettingsOverrides,
@@ -70,7 +69,6 @@ export interface SettingsValues extends Omit<
   model_selection?: NativeModelSelection | null;
   agent?: string | null;
   mode?: string | null;
-  agent_wasm_fuel: number;
 }
 export interface SettingsSnapshot {
   revision: number;
@@ -79,27 +77,24 @@ export interface SettingsSnapshot {
   sources: Record<string, "admin" | "user" | "project" | "session">;
   constraints: {
     limits: Limits;
-    agent_wasm_fuel_default?: number;
-    agent_wasm_fuel_max?: number;
   };
   desired_effective: SettingsValues;
   applied_revision: number;
   application: "defaults_saved" | "applied" | "deferred";
   reason: string | null;
 }
-export type ReferenceSource =
-  | { type: "host_path"; path: string }
-  | { type: "host_glob"; root: string; pattern: string }
-  | { type: "url" | "directory_url"; url: string };
 export interface ReferencesSnapshot {
-  revision: number;
-  sources: ReferenceSource[];
+  project_id: string;
+  items: import("./library").PersonalLibraryObject[];
+  ref_ids: string[];
 }
 export interface ModelOverlay {
   id: string;
   name?: string;
   variants?: string[];
   context_window_tokens?: number;
+  max_output_tokens?: number;
+  provider_output_token_limit?: number;
   protocol?: ModelProtocol;
   endpoint?: string;
   auth?: "native" | "bearer";
@@ -111,7 +106,8 @@ export interface ProviderConfig {
   endpoint: string;
   auth: "native" | "bearer";
   timeout_ms: number;
-  max_response_bytes: number;
+  max_request_bytes?: number | null;
+  headers?: Record<string, string>;
   models: ModelOverlay[];
 }
 export interface PublicProvider extends ProviderConfig {
@@ -176,11 +172,8 @@ export function validateSettingsOverrides(
     "review_model",
     "auto_compaction",
     "auto_naming",
-    "agent_wasm_fuel",
     ...PROMPT_FIELDS,
   ]);
-  if (row.agent_wasm_fuel !== undefined)
-    safeInteger(row.agent_wasm_fuel, "settings.agent_wasm_fuel", 1);
   for (const field of PROMPT_FIELDS)
     if (row[field] != null && typeof row[field] !== "string")
       throw Error(`settings.${field}: expected string or null`);
@@ -266,9 +259,15 @@ export function validateSettingsSnapshot(
       if (writable[field] === null) delete writable[field];
     validateSettingsOverrides(writable);
   }
-  for (const [field, source] of Object.entries(value.sources))
+  for (const [field, source] of Object.entries(value.sources)) {
+    if (
+      field.startsWith("limits.") &&
+      !LIMIT_FIELDS.some((limit) => field === `limits.${limit}`)
+    )
+      throw Error(`settings.sources.${field}: unknown field`);
     if (!["admin", "user", "project", "session"].includes(String(source)))
       throw Error(`settings.sources.${field}: unknown source`);
+  }
   if (
     !["defaults_saved", "applied", "deferred"].includes(
       String(value.application),
@@ -277,95 +276,91 @@ export function validateSettingsSnapshot(
     throw Error("settings.application: unknown application status");
   if (value.reason !== null && typeof value.reason !== "string")
     throw Error("settings.reason: expected string or null");
-  for (const field of LIMIT_FIELDS)
-    safeInteger(
-      field === "max_tool_image_bytes" && (value.effective.limits as Record<string, unknown>)?.[field] === undefined
-        ? DEFAULT_TOOL_IMAGE_BYTES
-        : (value.effective.limits as Record<string, unknown>)?.[field],
-      `settings.effective.limits.${field}`,
-    );
   safeInteger(value.applied_revision, "settings.applied_revision");
-  for (const field of LIMIT_FIELDS) {
-    safeInteger(
-      field === "max_tool_image_bytes" && (value.desired_effective.limits as Record<string, unknown>)?.[field] === undefined
-        ? DEFAULT_TOOL_IMAGE_BYTES
-        : (value.desired_effective.limits as Record<string, unknown>)?.[field],
-      `settings.desired_effective.limits.${field}`,
-    );
-    safeInteger(
-      field === "max_tool_image_bytes" && (value.constraints.limits as Record<string, unknown>)?.[field] === undefined
-        ? DEFAULT_TOOL_IMAGE_BYTES
-        : (value.constraints.limits as Record<string, unknown>)?.[field],
-      `settings.constraints.limits.${field}`,
-    );
+  for (const [scope, row] of [
+    ["effective", value.effective],
+    ["desired_effective", value.desired_effective],
+    ["constraints", value.constraints],
+  ] as const) {
+    const limits = own(row.limits, `settings.${scope}.limits`, LIMIT_FIELDS);
+    for (const field of LIMIT_FIELDS)
+      safeInteger(
+        limits[field],
+        `settings.${scope}.limits.${field}`,
+        field === "max_retained_processes" ? 0 : 1,
+      );
   }
-  if (value.constraints.agent_wasm_fuel_default !== undefined)
-    safeInteger(
-      value.constraints.agent_wasm_fuel_default,
-      "settings.constraints.agent_wasm_fuel_default",
-      1,
-    );
-  if (value.constraints.agent_wasm_fuel_max !== undefined)
-    safeInteger(
-      value.constraints.agent_wasm_fuel_max,
-      "settings.constraints.agent_wasm_fuel_max",
-      1,
-    );
 }
-/** Legacy omission selects the canonical 1MiB image and 10M fuel defaults; never alter the wire snapshot or sparse overrides. */
+
 export function normalizeSettingsSnapshot(value: unknown): SettingsSnapshot {
-  validateSettingsSnapshot(value);
   const view = structuredClone(value);
-  for (const resolved of [view.effective, view.desired_effective]) {
-    if (resolved.limits.max_tool_image_bytes === undefined)
-      resolved.limits.max_tool_image_bytes = DEFAULT_TOOL_IMAGE_BYTES;
-    if (resolved.agent_wasm_fuel === undefined)
-      resolved.agent_wasm_fuel = DEFAULT_AGENT_WASM_FUEL;
+  if (isRecord(view)) {
+    for (const scope of [
+      "overrides",
+      "effective",
+      "desired_effective",
+      "constraints",
+    ]) {
+      const row = view[scope];
+      if (isRecord(row) && isRecord(row.limits)) {
+        for (const field of RETIRED_LIMIT_FIELDS) delete row.limits[field];
+      }
+    }
+    const sources = view.sources;
+    if (isRecord(sources)) {
+      for (const field of RETIRED_LIMIT_FIELDS)
+        delete sources[`limits.${field}`];
+    }
   }
-  if (view.constraints.limits.max_tool_image_bytes === undefined)
-    view.constraints.limits.max_tool_image_bytes = DEFAULT_TOOL_IMAGE_BYTES;
-  if (view.constraints.agent_wasm_fuel_default === undefined)
-    view.constraints.agent_wasm_fuel_default = DEFAULT_AGENT_WASM_FUEL;
-  if (view.constraints.agent_wasm_fuel_max === undefined)
-    view.constraints.agent_wasm_fuel_max =
-      view.constraints.agent_wasm_fuel_default;
+  validateSettingsSnapshot(view);
   return view;
 }
-export function validateProviderConfig(
-  value: unknown,
-): asserts value is ProviderConfig {
-  const row = own(value, "provider", [
-    "name",
-    "protocol",
-    "endpoint",
-    "auth",
-    "timeout_ms",
-    "max_response_bytes",
-    "models",
-  ]);
-  if (typeof row.name !== "string" || !row.name.trim())
-    throw Error("provider.name: expected nonempty string");
-  if (
-    !["openai-compatible", "openai", "anthropic", "google"].includes(
-      String(row.protocol),
-    )
-  )
-    throw Error("provider.protocol: unsupported protocol");
-  if (!["native", "bearer"].includes(String(row.auth)))
-    throw Error("provider.auth: expected native or bearer");
-  endpoint(row.endpoint, "provider.endpoint");
-  safeInteger(row.timeout_ms, "provider.timeout_ms", 1);
-  safeInteger(row.max_response_bytes, "provider.max_response_bytes", 1);
-  if (!Array.isArray(row.models) || row.models.length > 1024)
-    throw Error("provider.models: expected at most 1024 models");
+const RESERVED_HEADERS = new Set([
+  "authorization",
+  "x-api-key",
+  "x-goog-api-key",
+  "content-type",
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+]);
+
+function validateHeaders(headers: unknown, path: string): void {
+  if (!isRecord(headers)) throw Error(`${path}: expected object`);
+  const entries = Object.entries(headers);
+  if (entries.length > 64) throw Error(`${path}: at most 64 custom headers`);
   const seen = new Set<string>();
-  for (const [index, item] of row.models.entries()) {
-    const at = `provider.models[${index}]`;
+  for (const [name, val] of entries) {
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || name.length > 128)
+      throw Error(`${path}: invalid HTTP header name "${name}"`);
+    const lower = name.toLowerCase();
+    if (RESERVED_HEADERS.has(lower))
+      throw Error(`${path}: header "${name}" is reserved by the transport`);
+    if (seen.has(lower))
+      throw Error(`${path}: duplicate HTTP header "${name}"`);
+    seen.add(lower);
+    if (typeof val !== "string" || /[\r\n\0]/.test(val) || val.length > 8192)
+      throw Error(`${path}.${name}: invalid header value`);
+  }
+}
+
+export function validateModelOverlays(
+  models: unknown,
+  path = "provider.models",
+  allowRouteOverrides = true,
+): asserts models is ModelOverlay[] {
+  if (!Array.isArray(models) || models.length > 1024)
+    throw Error(`${path}: expected at most 1024 models`);
+  const seen = new Set<string>();
+  for (const [index, item] of models.entries()) {
+    const at = `${path}[${index}]`;
     const model = own(item, at, [
       "id",
       "name",
       "variants",
       "context_window_tokens",
+      "max_output_tokens",
       "protocol",
       "endpoint",
       "auth",
@@ -388,8 +383,19 @@ export function validateProviderConfig(
         `${at}.context_window_tokens`,
         1,
       );
-    if (model.endpoint !== undefined)
+    if (model.max_output_tokens !== undefined) {
+      safeInteger(model.max_output_tokens, `${at}.max_output_tokens`, 1);
+      if (model.max_output_tokens > 4_294_967_295)
+        throw Error(`${at}.max_output_tokens: expected at most 4294967295`);
+    }
+    if (!allowRouteOverrides) {
+      if (model.endpoint !== undefined)
+        throw Error(`${at}.endpoint: shared providers cannot override endpoint`);
+      if (model.auth !== undefined)
+        throw Error(`${at}.auth: shared providers cannot override auth`);
+    } else if (model.endpoint !== undefined) {
       endpoint(model.endpoint, `${at}.endpoint`);
+    }
     if (
       model.protocol !== undefined &&
       !["openai-compatible", "openai", "anthropic", "google"].includes(
@@ -406,6 +412,37 @@ export function validateProviderConfig(
       throw Error(`${at}.disabled: expected boolean`);
   }
 }
+
+export function validateProviderConfig(
+  value: unknown,
+): asserts value is ProviderConfig {
+  const row = own(value, "provider", [
+    "name",
+    "protocol",
+    "endpoint",
+    "auth",
+    "timeout_ms",
+    "max_request_bytes",
+    "headers",
+    "models",
+  ]);
+  if (typeof row.name !== "string" || !row.name.trim())
+    throw Error("provider.name: expected nonempty string");
+  if (
+    !["openai-compatible", "openai", "anthropic", "google"].includes(
+      String(row.protocol),
+    )
+  )
+    throw Error("provider.protocol: unsupported protocol");
+  if (!["native", "bearer"].includes(String(row.auth)))
+    throw Error("provider.auth: expected native or bearer");
+  endpoint(row.endpoint, "provider.endpoint");
+  safeInteger(row.timeout_ms, "provider.timeout_ms", 1);
+  if (row.max_request_bytes !== undefined && row.max_request_bytes !== null)
+    safeInteger(row.max_request_bytes, "provider.max_request_bytes", 1);
+  if (row.headers !== undefined) validateHeaders(row.headers, "provider.headers");
+  validateModelOverlays(row.models, "provider.models", true);
+}
 export function validatePublicProvider(
   value: unknown,
 ): asserts value is PublicProvider {
@@ -419,7 +456,8 @@ export function validatePublicProvider(
     "endpoint",
     "auth",
     "timeout_ms",
-    "max_response_bytes",
+    "max_request_bytes",
+    "headers",
     "api_key_configured",
     "models",
     "discovered",
@@ -448,35 +486,15 @@ export function validatePublicProvider(
 export function validateReferences(
   value: unknown,
 ): asserts value is ReferencesSnapshot {
-  const row = own(value, "references", ["revision", "sources"]);
-  safeInteger(row.revision, "references.revision");
-  if (!Array.isArray(row.sources) || row.sources.length > 128)
-    throw Error("references.sources: expected at most 128 sources");
-  for (const [index, item] of row.sources.entries()) {
-    if (!isRecord(item))
-      throw Error(`references.sources[${index}]: expected object`);
-    const fields =
-      item.type === "host_path"
-        ? ["type", "path"]
-        : item.type === "host_glob"
-          ? ["type", "root", "pattern"]
-          : ["type", "url"];
-    const source = own(item, `references.sources[${index}]`, fields);
-    if (
-      !["host_path", "host_glob", "url", "directory_url"].includes(
-        String(source.type),
-      )
-    )
-      throw Error("references: unsupported source type");
-    for (const field of fields.filter((f) => f !== "type"))
-      if (
-        typeof source[field] !== "string" ||
-        !(source[field] as string).trim()
-      )
-        throw Error(
-          `references.sources[${index}].${field}: expected nonempty string`,
-        );
-    if ("url" in source)
-      endpoint(source.url, `references.sources[${index}].url`);
+  const row = own(value, "references", ["project_id", "items", "ref_ids"]);
+  if (typeof row.project_id !== "string" || !row.project_id)
+    throw Error("references.project_id: expected nonempty string");
+  if (!Array.isArray(row.items) || !Array.isArray(row.ref_ids))
+    throw Error("references: expected items and ref_ids arrays");
+  if (row.ref_ids.length > 256)
+    throw Error("references.ref_ids: expected at most 256 items");
+  for (const [index, id] of row.ref_ids.entries()) {
+    if (typeof id !== "string" || !id.startsWith("ref_"))
+      throw Error(`references.ref_ids[${index}]: expected ref_* id`);
   }
 }

@@ -19,7 +19,7 @@ test("a real HTML guest retains its document and pending local draft across an a
     const scope = window as any;
     scope.heldFixtureRenders = [];
     const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
       if (
         scope.deferFixtureRenders &&
         message.type === "call" &&

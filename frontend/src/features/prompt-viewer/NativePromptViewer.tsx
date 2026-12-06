@@ -112,7 +112,7 @@ function ActivePromptViewer({
     (a, b) => a?.key === b?.key,
   );
   const locale = useAppSelector((state) => state.resolvedLocale);
-  const labels = promptLabels[locale];
+  const labels = promptLabels(locale);
   const status = useAppSelector((state) => sessionInspectionStatus(state, sessionId));
   const permissionScope = useAppSelector((state) =>
     permissionReadScope(state, sessionId),

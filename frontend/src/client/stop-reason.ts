@@ -8,10 +8,11 @@ export const cancelReasons = new Set([
 ]);
 
 /** Render only explicit backend evidence; a missing cause never implies user stop. */
-export function stopReasonText(value: {
-  reason?: unknown;
-  detail?: unknown;
-}): string {
+export function stopReasonText(
+  value: string | { reason?: unknown; detail?: unknown } | null | undefined,
+): string {
+  if (!value) return "";
+  if (typeof value === "string") return stopReasonText({ reason: value });
   if (typeof value.detail === "string" && value.detail.trim())
     return value.detail;
   if (typeof value.reason === "string" && value.reason.trim()) {

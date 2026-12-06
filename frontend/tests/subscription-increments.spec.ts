@@ -39,7 +39,7 @@ test("Session socket waits for the complete ordered initialization before publis
     void transport
       .open(
         "s1",
-        { display_watermark: 0 },
+        {},
         { event: (event) => probe.events.push(event.event) },
       )
       .then((subscription) => {

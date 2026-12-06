@@ -39,7 +39,7 @@ test("model choices and active selections retain the current provider-local prot
       },
     ];
     const active = protocols.map((_, index) => {
-      state.sessions[0].model = {
+      (state.sessions[0] as any).model = {
         id: "shared-wire-id",
         providerId: "gateway-" + index,
         variant: "retained-variant",
@@ -52,7 +52,7 @@ test("model choices and active selections retain the current provider-local prot
         variant: selected?.variant,
       };
     });
-    state.sessions[0].model = {
+    (state.sessions[0] as any).model = {
       id: "shared-wire-id",
       providerId: "gateway-1",
       variant: "retained-variant",
@@ -66,7 +66,7 @@ test("model choices and active selections retain the current provider-local prot
       ),
     });
     const refreshed = selectedModel(state);
-    state.sessions[0].model.providerId = "uncatalogued-provider";
+    state.sessions[0]!.model!.providerId = "uncatalogued-provider";
     const missing = selectedModel(state);
     return {
       choices: choices.map((choice) => choice.protocol),

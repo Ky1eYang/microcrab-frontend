@@ -675,7 +675,7 @@ ReactDOM.createRoot(document.getElementById('fixture')).render(React.createEleme
   await expect(page.getByTestId("child-observe-operation")).toHaveCount(0);
 });
 
-test("settled return child disappears from header entry while current inspection stays mounted", async ({
+test("settled return child stays visible in header entry while current inspection becomes read-only", async ({
   page,
 }) => {
   const returned = detail({
@@ -699,7 +699,7 @@ test("settled return child disappears from header entry while current inspection
   await expect(page.getByTestId("child-input")).toBeDisabled();
   status = "completed";
   await page.getByTestId("header-subagents").click();
-  await expect(page.locator(".subagent-menu-item")).toHaveCount(0);
+  await expect(page.locator(".subagent-menu-item")).toHaveCount(1);
   await expect(page.getByTestId("child-content-view")).toBeVisible();
   await expect(page.getByTestId("child-input")).toBeDisabled();
 });

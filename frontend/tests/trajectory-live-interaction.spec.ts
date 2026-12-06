@@ -86,6 +86,9 @@ test("returning from child inspection opens the retained parent trajectory at la
         next_cursor: null,
         messages_truncated: false,
         executions: [],
+        receipt: null,
+        usage: null,
+        history: null,
       },
     ],
   });

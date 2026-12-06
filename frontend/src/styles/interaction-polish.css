@@ -146,12 +146,61 @@
 }
 
 .perm-tool-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(160px, 200px);
-  gap: var(--sp-3);
-  align-items: start;
-  padding: var(--sp-3) 0;
   border-top: 1px solid var(--border);
+}
+
+.perm-tool-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 40%);
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-block-size: 36px;
+  padding: var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.perm-tool-header[aria-expanded="true"] > svg {
+  rotate: 90deg;
+}
+
+.perm-tool-header:hover,
+.perm-tool-header[aria-expanded="true"] {
+  background: var(--bg-subtle);
+}
+
+.perm-tool-header:focus-visible,
+.perm-tool-body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.perm-tool-policy {
+  justify-self: end;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.perm-tool-body:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 200px);
+  align-items: start;
+  gap: var(--sp-3);
+  max-block-size: 42dvh;
+  overflow-y: auto;
+  padding: var(--sp-3);
+  border-inline-start: 1px solid var(--border);
+}
+
+.perm-facts > li {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .perm-tool-row:last-child {
@@ -374,7 +423,7 @@
     padding: var(--sp-3) var(--sp-4)
       calc(var(--sp-4) + env(safe-area-inset-bottom, 0px));
   }
-  .perm-tool-row {
+  .perm-tool-body:not([hidden]) {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
   }
@@ -391,6 +440,7 @@
   .perm-actions .ghost-btn,
   .perm-actions .primary-btn,
   .perm-tab,
+  .perm-tool-header,
   .perm-select {
     min-height: 44px;
   }

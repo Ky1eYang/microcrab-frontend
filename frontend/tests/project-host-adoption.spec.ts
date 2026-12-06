@@ -105,7 +105,7 @@ test("streamed model observations never drive Project Host reads", async ({ page
   // Exclude the independent compatibility observer from this event-driven test.
   await page.addInitScript(() => {
     const schedule = window.setInterval.bind(window);
-    window.setInterval = (handler, delay, ...args) =>
+    (window as any).setInterval = (handler: any, delay: any, ...args: any[]) =>
       delay === 5000 && String(handler).includes("observeHostChange")
         ? 0
         : schedule(handler, delay, ...args);
@@ -226,9 +226,9 @@ test("only the browser pumping the exact relay generation is active", async ({ b
     const before = await primary.evaluate(async () => {
       const { AppStore } = await import("/src/state/store.ts");
       const store = new AppStore();
-      const projects = await store.api.request("project.list");
-      const capabilities = await store.api.request("server.capabilities");
-      store.update({ authSession: { authenticated: true, principal: { owner: "u1" } }, projects: projects.items, capabilities });
+      const projects: any = await store.api.request("project.list");
+      const capabilities: any = await store.api.request("server.capabilities");
+      store.update({ authSession: { authenticated: true, principal: { owner: "u1", subject: "u1", display_name: "U1", expires_at: 0 } }, projects: projects.items, capabilities });
       await new Promise<void>((resolve) => store.api.connect({ open: resolve }));
       await store.connectHost("project-1", "ws://bridge.example/host");
       Object.assign(window, { relayStore: store });
@@ -273,9 +273,9 @@ for (const staleChange of ["owner", "project", "generation"] as const) {
     await page.evaluate(async () => {
       const { AppStore } = await import("/src/state/store.ts");
       const store = new AppStore();
-      const projects = await store.api.request("project.list");
-      const capabilities = await store.api.request("server.capabilities");
-      store.update({ authSession: { authenticated: true, principal: { owner: "u1" } },
+      const projects: any = await store.api.request("project.list");
+      const capabilities: any = await store.api.request("server.capabilities");
+      store.update({ authSession: { authenticated: true, principal: { owner: "u1", subject: "u1", display_name: "U1", expires_at: 0 } },
         projects: projects.items, capabilities, draftWorkspace: { kind: "local", projectId: "project-1" },
         hostConnection: { state: "ready", projectId: "project-1", connected: true, connectionGeneration: "0" } });
       const first = store.dispatch({ type: "RefreshHostState", projectId: "project-1" });

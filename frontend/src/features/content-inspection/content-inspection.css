@@ -437,7 +437,7 @@
 .json-copy-root {
   margin-inline-start: auto;
 }
-.json-view-modes,
+.json-expansion,
 .json-range {
   display: flex;
   align-items: center;
@@ -468,10 +468,16 @@
 .json-icon-button {
   padding: 0;
 }
-.json-control[aria-pressed="true"] {
-  color: var(--text);
+.json-expansion {
+  margin-block-end: var(--sp-1);
+  font: var(--fs-xs)/1.5 var(--font-sans);
+  color: var(--text-2);
+}
+.json-expand-all {
   border-color: var(--control-border);
-  background: var(--bg-muted);
+}
+.json-expand-all[aria-disabled="true"] {
+  cursor: progress;
 }
 .json-control:disabled {
   opacity: .55;

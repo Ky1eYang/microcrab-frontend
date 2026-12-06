@@ -15,16 +15,17 @@ import {
 } from "../src/features/trajectoryTiming";
 import { nativeBackend, nativeSnapshot } from "./native-fixture";
 
-const event = (name: string, data: unknown): NativeEvent => ({
-  v: 1,
-  type: "event",
-  subscription_id: "sub",
-  generation: "g",
-  sequence: 1,
-  session_id: "s1",
-  event: name,
-  data,
-});
+const event = (name: string, data: unknown): NativeEvent =>
+  ({
+    v: 1,
+    type: "event",
+    subscription_id: "sub",
+    generation: "g",
+    sequence: 1,
+    session_id: "s1",
+    event: name,
+    data,
+  }) as NativeEvent;
 test("canonical Google JSON Schema and legacy declarations remain inspectable", () => {
   const schema = {
     type: "object",

@@ -29,7 +29,7 @@ export function expectedPluginVariables(
               {
                 id: "microcrab.mcp-bridge",
                 name: "MCP bridge",
-                version: "0.4.0",
+                version: "0.4.1",
                 description:
                   "Multi-server MCP tools. List or describe tools, then call with pin and arguments. Expired references require describe again; never retry uncertain effects.",
                 artifact: plugin.sha256,

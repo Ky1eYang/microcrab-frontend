@@ -104,9 +104,7 @@ test("plugin request feedback preserves certified rejection, uncertainty, queue 
   await nativeBackend(page);
   await page.goto("/");
   const actual = await page.evaluate(async () => {
-    // @ts-expect-error Browser source import is resolved by Vite.
     const { ClientPlugins } = await import("/src/state/client-plugins.ts");
-    // @ts-expect-error Browser source import is resolved by Vite.
     const { CommandError } = await import("/src/client/errors.ts");
     const notices: string[] = [];
     const calls: any[] = [];
@@ -115,17 +113,18 @@ test("plugin request feedback preserves certified rejection, uncertainty, queue 
     let release: ((value: any) => void) | undefined;
     let deferred = false;
     const bridge: any = new ClientPlugins(
-      () => ({
-        request: async (...args: any[]) => {
-          calls.push(args);
-          if (deferred)
-            return new Promise((resolve) => {
-              release = resolve;
-            });
-          if (error) throw error;
-          return result;
-        },
-      }),
+      () =>
+        ({
+          request: async (...args: any[]) => {
+            calls.push(args);
+            if (deferred)
+              return new Promise((resolve) => {
+                release = resolve;
+              });
+            if (error) throw error;
+            return result;
+          },
+        }) as any,
       undefined,
       (message: string) => notices.push(message),
     );

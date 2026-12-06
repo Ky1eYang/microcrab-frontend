@@ -35,6 +35,10 @@ export function ModelCombobox({
   value,
   onChange,
   allowCurrent = false,
+  allowInherit = true,
+  nullLabel = t("ownerSettings.currentModel"),
+  inputId,
+  describedBy,
   recentScope,
   disabled = false,
 }: {
@@ -43,6 +47,10 @@ export function ModelCombobox({
   value?: NativeModelSelection | null;
   onChange: (value: NativeModelSelection | null | undefined) => void;
   allowCurrent?: boolean;
+  allowInherit?: boolean;
+  nullLabel?: string;
+  inputId?: string;
+  describedBy?: string;
   recentScope?: string;
   disabled?: boolean;
 }) {
@@ -74,7 +82,7 @@ export function ModelCombobox({
   const display =
     selected?.label ??
     fallback ??
-    t(value === null ? "ownerSettings.currentModel" : "ownerSettings.inherit");
+    (value === null ? nullLabel : t("ownerSettings.inherit"));
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const filtered = catalog.filter((model) => {
     const text =
@@ -89,17 +97,14 @@ export function ModelCombobox({
       });
   const recentKeys = new Set(recentOptions.map((item) => item.key));
   const options = [
-    {
-      key: "inherit",
-      label: t("ownerSettings.inherit"),
-      value: undefined,
-      group: "",
-    },
+    ...(allowInherit
+      ? [{ key: "inherit", label: t("ownerSettings.inherit"), value: undefined, group: "" }]
+      : []),
     ...(allowCurrent
       ? [
           {
             key: "current",
-            label: t("ownerSettings.currentModel"),
+            label: nullLabel,
             value: null,
             group: "",
           },
@@ -157,7 +162,9 @@ export function ModelCombobox({
       }}
     >
       <input
+        id={inputId}
         ref={input}
+        aria-describedby={describedBy}
         className="settings-input"
         role="combobox"
         aria-label={label}
@@ -165,7 +172,7 @@ export function ModelCombobox({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={`${id}-list`}
-        aria-activedescendant={open ? `${id}-${activeIndex}` : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? `${id}-${activeIndex}` : undefined}
         disabled={disabled}
         value={open ? query : display}
         placeholder={open ? t("settingsUX.searchModels") : undefined}
@@ -187,7 +194,7 @@ export function ModelCombobox({
           } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             if (!open) show();
-            else
+            else if (options.length)
               setActive(
                 (current) =>
                   (current +

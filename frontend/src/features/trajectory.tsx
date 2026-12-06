@@ -2,7 +2,6 @@ import { toolReferenceProjection } from "./toolReferences";
 import { referenceLabels } from "./referenceLabels";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { activeSession, useApp } from "../state";
-import { ContentViewer } from "./content-inspection/ContentViewer";
 import { RequestAudit, type AuditScope } from "./RequestAudit";
 import type { Transcript } from "../client/types";
 import {
@@ -11,519 +10,37 @@ import {
   presentationIdentityChanged,
 } from "./conversation/presentationIdentity";
 import { terminalSummary } from "./trajectoryStopReason";
-import {
-  TOOL_STATUS_ICON,
-  toolDisplayStatus,
-  type ToolDisplayStatus,
-} from "./tool-status";
+import { TOOL_STATUS_ICON } from "./tool-status";
 import { measuredDuration } from "./trajectoryTiming";
 import {
   useInternalAssistantAudit,
   orderTrajectoryBlocks,
 } from "./InternalAssistantAudit";
 import { Payload } from "./Payload";
-import { ContentDialog } from "./ContentDialog";
 import { activeLocale, t } from "../i18n";
 import { useNarrowViewport } from "../client/viewport";
+import { Icon, elapsed, type FeatureBlock } from "./shared";
+
 import {
-  Icon,
-  elapsed,
-  isCompactResult,
-  isSubagent,
-  type FeatureBlock,
-} from "./shared";
-
-interface TrajectoryItem {
-  block: FeatureBlock;
-  index: number;
-  turn: number;
-  turnKey: string | null;
-  lane: "input" | "message" | "tool" | "sub";
-  kind: string;
-  label: string;
-  summary: string;
-  time: string;
-  duration: number;
-  start: number;
-  end: number;
-  started: number | null;
-  status: string;
-  content: string;
-}
-
-interface TimelineAnchor {
-  id: string;
-  offset: number;
-  fraction: number;
-  observed: number | null;
-}
-interface TimelineRange {
-  from: TimelineAnchor;
-  to: TimelineAnchor;
-  observedIds: string[];
-}
-
-// Compressed display coordinates are disposable: delayed clocks can change every
-// idle-gap offset. A chosen interval belongs to real clocks, or exact untimed rows.
-function anchorTime(anchor: TimelineAnchor, items: TrajectoryItem[]) {
-  const item = items.find((item) => item.block.id === anchor.id);
-  return (
-    anchor.observed ??
-    (item?.started == null
-      ? null
-      : item.started + anchor.fraction * item.duration)
-  );
-}
-function anchorAt(
-  time: number,
-  items: TrajectoryItem[],
-): TimelineAnchor | null {
-  const timed = items.filter(
-    (item) => item.started != null && item.start <= time && item.end >= time,
-  );
-  const candidates = timed.length ? timed : items;
-  const item = candidates.reduce<TrajectoryItem | null>((best, next) => {
-    const distance = (row: TrajectoryItem) =>
-      Math.max(row.start - time, time - row.end, 0);
-    return !best || distance(next) < distance(best) ? next : best;
-  }, null);
-  if (!item) return null;
-  const offset = Math.max(
-    0,
-    Math.min(item.end - item.start, time - item.start),
-  );
-  return {
-    id: item.block.id,
-    offset,
-    fraction: offset / Math.max(item.end - item.start, 1),
-    observed:
-      item.started == null
-        ? null
-        : item.started + Math.min(item.duration, offset),
-  };
-}
-function anchorDisplay(anchor: TimelineAnchor, items: TrajectoryItem[]) {
-  const observed = anchorTime(anchor, items);
-  if (observed != null) {
-    const timed = items.filter((item) => item.started != null);
-    const item = timed.reduce<TrajectoryItem | null>((best, next) => {
-      const distance = (row: TrajectoryItem) =>
-        Math.max(
-          row.started! - observed,
-          observed - (row.started! + Math.max(row.duration, 1)),
-          0,
-        );
-      return !best || distance(next) < distance(best) ? next : best;
-    }, null);
-    if (item)
-      return (
-        item.start +
-        Math.max(0, Math.min(item.end - item.start, observed - item.started!))
-      );
-  }
-  const item = items.find((item) => item.block.id === anchor.id);
-  return item
-    ? item.start +
-        (anchor.observed == null
-          ? anchor.fraction * (item.end - item.start)
-          : anchor.offset)
-    : null;
-}
-
-const lanes = [
-  ["input", "输入"],
-  ["message", "模型"],
-  ["tool", "工具"],
-  ["sub", "助手"],
-] as const;
-
-function laneOf(kind: string): TrajectoryItem["lane"] {
-  if (kind === "user" || kind === "model-request") return "input";
-  if (kind === "tool") return "tool";
-  if (kind === "subagent" || kind === "internal-assistant") return "sub";
-  return "message";
-}
-
-function kindOf(block: FeatureBlock) {
-  if (block.role === "user" && !isCompactResult(block)) return "user";
-  if (block.kind === "internal-assistant") return "internal-assistant";
-  if (block.kind === "model-request") return "model-request";
-  if (block.kind === "model-generation") return "model-generation";
-  if (block.kind === "reasoning") return "thought";
-  if (isSubagent(block) || block.tool?.builtin === "delegate")
-    return "subagent";
-  if (block.kind === "tool") return "tool";
-  if (block.kind === "compaction" || isCompactResult(block))
-    return "compaction";
-  if (block.kind === "error") return "error";
-  return "message";
-}
-
-function labelOf(block: FeatureBlock, kind: string) {
-  if (kind === "user") return "用户";
-  if (kind === "model-request") return t("timeline.modelInput");
-  if (kind === "model-generation") return t("timeline.modelGeneration");
-  if (kind === "internal-assistant") return block.payload.auditAssistant;
-  if (kind === "thought") return "思考";
-  if (block.tool && (kind === "tool" || kind === "subagent"))
-    return block.tool.name;
-  if (kind === "tool") return "工具";
-  if (kind === "subagent") return "助手";
-  if (kind === "compaction") return "压缩";
-  if (kind === "error") return "错误";
-  return "消息";
-}
-
-function summaryOf(block: FeatureBlock) {
-  if (block.tool) {
-    const projection = toolReferenceProjection(block.tool.input, block.tool.presentation, "arguments");
-    const input = projection ? JSON.parse(projection.display) : block.tool.input;
-    const value =
-      (!projection && block.tool.title) ||
-      (typeof input?.command === "string" && input.command) ||
-      input?.filePath ||
-      input?.path ||
-      input?.pattern ||
-      "";
-    return String(value).replace(/\s+/g, " ").trim();
-  }
-  return plainSummary(block.payload.text) || terminalSummary(block);
-}
-
-/** First meaningful line of Markdown as plain text (no #, *, `, > markers). */
-function plainSummary(text: string) {
-  const line =
-    text
-      .split("\n")
-      .filter((value) => !/^\s*(```|~~~)/.test(value))
-      .map((value) =>
-        value
-          .replace(
-            /^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/,
-            "",
-          )
-          .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-          .replace(/[*_`~]+/g, "")
-          .replace(/^>\s?/, "")
-          .trim(),
-      )
-      .find((value) => value && !/^[-|:\s]+$/.test(value)) ?? "";
-  return line.replace(/\s+/g, " ").slice(0, 220);
-}
-
-function timeOf(ms: number | null) {
-  if (ms == null) return "—";
-  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
-}
-
-function statusOf(block: FeatureBlock) {
-  if (
-    ["internal-assistant", "model-request", "model-generation"].includes(
-      block.kind,
-    )
-  )
-    return block.payload.auditStatus === "cancelled"
-      ? "cancelled"
-      : block.payload.auditStatus === "failed"
-        ? "error"
-        : block.payload.auditStatus === "succeeded"
-          ? "done"
-          : block.payload.auditStatus === "pending"
-            ? "awaiting-result"
-            : "unknown";
-  if (
-    block.stream === "cancelled" ||
-    block.payload.failure?.code === "cancelled" ||
-    block.payload.stopReason?.reason === "cancelled"
-  )
-    return "cancelled";
-  if (block.tool) {
-    if (block.displayExecutionStatus) return block.displayExecutionStatus;
-    const status = toolDisplayStatus(block.tool.status);
-    const outcome = block.payload.auditToolOutcome;
-    if (status === "cancelled" || status === "interrupted") return status;
-    if (outcome === "cancelled") return "cancelled";
-    if (status === "failed" || outcome === "failed") return "failed";
-    return outcome === "succeeded" ? "succeeded" : status;
-  }
-  if (block.kind === "reasoning") {
-    if (
-      block.payload.auditStatus === "failed" ||
-      ["error", "failed"].includes(block.stream)
-    )
-      return "error";
-    if (
-      block.endedMs != null ||
-      block.stream === "complete" ||
-      block.stream === "done"
-    )
-      return "done";
-    return block.stream === "streaming" ? "running" : "unknown";
-  }
-  if (block.kind === "error") return "error";
-  return "done";
-}
-
-/** Same glyph vocabulary as the conversation tool rows. */
-function trajectoryGlyph(item: TrajectoryItem): ToolDisplayStatus | null {
-  const status = item.status;
-  if (["error", "failed"].includes(status)) return "failed";
-  if (status === "cancelled") return "cancelled";
-  if (["running", "thinking", "pending"].includes(status)) return "running";
-  if (["unknown", "awaiting-result"].includes(status)) return "unknown";
-  if (item.block.tool) {
-    const display = toolDisplayStatus(item.block.tool.status);
-    return display === "succeeded" ? "succeeded" : display;
-  }
-  return null;
-}
-
-function statusLabel(status: string) {
-  if (status === "cancelled") return t("stopReason.cancelled");
-  if (status === "awaiting-result") return t("trajectory.status.awaitingResult");
-  if (status === "unknown") return t("trajectory.status.unconfirmed");
-  if (isFailed(status)) return t("tools.status.failed");
-  if (status === "thinking") return t("trajectory.status.inProgress");
-  if (status === "done") return t("tools.status.succeeded");
-  return t(`tools.status.${toolDisplayStatus(status)}`);
-}
-
-function stamp(ms?: number | null) {
-  if (ms == null || !Number.isFinite(ms)) return t("trajectory.notRecorded");
-  return new Date(ms).toLocaleString("sv-SE").replace("T", " ");
-}
-
-function timeRange(block: FeatureBlock) {
-  const started = block.startedMs ?? block.tool?.startedMs;
-  const ended = block.endedMs ?? block.tool?.endedMs;
-  const start = stamp(started);
-  if (started == null) return start;
-  return `${start} – ${ended == null ? (statusOf(block) === "running" ? "进行中" : "结束时间未记录") : stamp(ended)}`;
-}
-
-function hasRequestDelta(item: TrajectoryItem) {
-  return (
-    (item.kind === "model-request" || item.kind === "internal-assistant") &&
-    typeof item.block.payload.auditSelector?.call_id === "string" &&
-    Boolean(item.block.payload.auditSelector.call_id)
-  );
-}
-
-function hasRequestInfo(item: TrajectoryItem) {
-  return (
-    item.kind === "user" ||
-    item.kind === "tool" ||
-    (item.kind === "subagent" && Boolean(item.block.tool)) ||
-    ((item.kind === "message" || item.kind === "thought") &&
-      item.block.role === "assistant") ||
-    item.kind === "internal-assistant" ||
-    item.kind === "model-request" ||
-    item.kind === "model-generation"
-  );
-}
-
-function toolNumber(item: TrajectoryItem) {
-  const id = item.block.displayExecutionId ?? item.block.executionId;
-  return item.block.tool &&
-    typeof id === "number" &&
-    Number.isSafeInteger(id) &&
-    id > 0
-    ? `#${id}`
-    : null;
-}
-
-function itemTitle(item: TrajectoryItem) {
-  const number = toolNumber(item);
-  return number ? `${item.label} ${number}` : item.label;
-}
-
-function isFailed(status: string) {
-  return status === "error" || status === "failed";
-}
-
-function TrajectoryTitle({ item }: { item: TrajectoryItem }) {
-  const number = toolNumber(item);
-  const sent = hasRequestDelta(item);
-  return (
-    <span className="trajectory-title" title={itemTitle(item)}>
-      <span className="trajectory-title-text">{item.label}</span>
-      {number && <span className="trajectory-title-number">{number}</span>}
-      {sent && (
-        <span
-          className="trajectory-title-send"
-          role="img"
-          aria-label={t("timeline.requestSent")}
-          title={t("timeline.requestSent")}
-        >
-          <Icon name="send" size={12} aria-hidden="true" />
-        </span>
-      )}
-    </span>
-  );
-}
-
-function tabsFor(item: TrajectoryItem) {
-  const tabs =
-    item.kind === "tool" || item.kind === "subagent"
-      ? [
-          ["overview", "概述"],
-          ["input", "参数"],
-          ["output", "结果"],
-          ["schema", "Schema"],
-        ]
-      : [
-          ["overview", "概述"],
-          ["preview", "预览"],
-          ["raw", "原始内容"],
-        ];
-  if (hasRequestDelta(item)) tabs.push(["delta", t("timeline.requestDelta")]);
-  if (hasRequestInfo(item) || item.kind === "subagent")
-    tabs.push(["request-info", "请求信息"]);
-  return tabs;
-}
-
-function contentOf(block: FeatureBlock) {
-  const parts: string[] = [];
-  if (block.tool) {
-    parts.push(`${block.tool.name}`);
-    if (block.tool.input != null)
-      parts.push(
-        toolReferenceProjection(block.tool.input, block.tool.presentation, "arguments")?.display ??
-        (typeof block.tool.input === "string" ? block.tool.input : JSON.stringify(block.tool.input, null, 2)),
-      );
-  }
-  const output = toolReferenceProjection(block.payload.text, block.payload.toolPresentation, "result")?.display ?? block.payload.text;
-  if (output.trim()) parts.push(output.trim());
-  return parts.join("\n\n");
-}
-
-function buildItems(blocks: FeatureBlock[]): TrajectoryItem[] {
-  let turn = 0;
-  let localTurn: string | null = null;
-  const raw = blocks.map((block, index) => {
-    const kind = kindOf(block);
-    if (kind === "user") {
-      turn += 1;
-      localTurn = `input:${block.id}`;
-    }
-    const position = block.position ?? block.preview;
-    const turnKey =
-      position?.epoch != null && position.turn != null
-        ? `${position.epoch}:${position.turn}`
-        : localTurn;
-    const duration = Math.max(0, elapsed(block) ?? 0);
-    const started = block.startedMs ?? block.payload.auditTimelineAt;
-    return {
-      block,
-      index: index + 1,
-      turn: position?.turn ?? turn,
-      turnKey,
-      lane: laneOf(kind),
-      kind,
-      label: labelOf(block, kind),
-      summary: summaryOf(block),
-      time: timeOf(elapsed(block)),
-      duration,
-      started: started != null && Number.isFinite(started) ? started : null,
-      status: statusOf(block),
-      content: contentOf(block),
-    };
-  });
-  const ordered = raw
-    .filter((item) => item.started != null)
-    .sort(
-      (left, right) =>
-        (left.started ?? 0) - (right.started ?? 0) || left.index - right.index,
-    );
-  const removed = new Map<number, number>();
-  let idle = 0;
-  let covered: number | null = null;
-  for (const item of ordered) {
-    const started = item.started ?? 0;
-    if (covered != null && started > covered) idle += started - covered;
-    removed.set(item.index, idle);
-    const end = started + item.duration;
-    covered = covered == null ? end : Math.max(covered, end);
-  }
-  let cursor = ordered.length ? ordered[0].started! : 0;
-  return raw.map((item) => {
-    const start =
-      item.started == null
-        ? cursor
-        : item.started - (removed.get(item.index) ?? 0);
-    cursor = Math.max(cursor, start + Math.max(item.duration, 1));
-    return {
-      ...item,
-      start,
-      end: start + Math.max(item.duration, 1),
-    };
-  });
-}
-
-function TrajectoryPreview({ text, title }: { text: string; title: string }) {
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1200);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = async () => {
-    setCopyFailed(false);
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-      setCopyFailed(true);
-    }
-  };
-  return (
-    <div className="trajectory-content">
-      <div className="trajectory-content-actions">
-        <button
-          type="button"
-          className="trajectory-content-action"
-          onClick={() => void copy()}
-          aria-label={t(copied ? "content.copied" : "content.copy")}
-          title={t(copied ? "content.copied" : "content.copy")}
-        >
-          <Icon name={copied ? "check" : "copy"} size={12} />
-        </button>
-        <button
-          type="button"
-          className="trajectory-content-action"
-          data-testid="trajectory-content-expand"
-          aria-label={t("content.expand")}
-          title={t("content.expand")}
-          onClick={() => setOpen(true)}
-        >
-          <Icon name="expand" size={12} />
-        </button>
-      </div>
-      {copyFailed && <p role="alert">{t("contentViewer.copyFailed")}</p>}
-      <div
-        className="trajectory-content-body"
-        role="region"
-        aria-label={title}
-        tabIndex={0}
-      >
-        <ContentViewer
-          source={text}
-          defaultFormat="markdown"
-          title={title}
-          controls={false}
-        />
-      </div>
-      {open && (
-        <ContentDialog maximizable title={title} onClose={() => setOpen(false)}>
-          <ContentViewer source={text} defaultFormat="markdown" title={title} />
-        </ContentDialog>
-      )}
-    </div>
-  );
-}
+  anchorAt,
+  anchorDisplay,
+  anchorTime,
+  buildItems,
+  isFailed,
+  itemTitle,
+  statusLabel,
+  tabsFor,
+  timeOf,
+  timeRange,
+  trajectoryGlyph,
+  trajectoryLanes,
+  type TimelineAnchor,
+  type TimelineRange,
+} from "./trajectory/model";
+import {
+  TrajectoryPreview,
+  TrajectoryTitle,
+} from "./trajectory/TrajectoryPreview";
 
 export function TrajectoryView({
   transcript: suppliedTranscript,
@@ -1116,10 +633,16 @@ export function TrajectoryView({
   const sessionLabel = referenceLabels("session", [...state.sessions.map((row) => row.id), state.sessionId]);
   const report = () =>
     [
-      "# 会话执行轨迹",
-      `- 会话: ${title || activeSession(state)?.title || (state.sessionId && sessionLabel(state.sessionId)) || "unknown"}`,
-      `- 事件: ${items.length}`,
-      `- 执行时长: ${timeOf(totalDuration)}`,
+      t("trajectory.report.title"),
+      t("trajectory.report.session", {
+        session:
+          title ||
+          activeSession(state)?.title ||
+          (state.sessionId && sessionLabel(state.sessionId)) ||
+          "unknown",
+      }),
+      t("trajectory.report.events", { count: items.length }),
+      t("trajectory.report.duration", { duration: timeOf(totalDuration) }),
       "",
       ...items.map(
         (item) => `## #${item.index} ${itemTitle(item)}\n${item.content}`,
@@ -1146,9 +669,13 @@ export function TrajectoryView({
     >
       <div className="trajectory-main">
         {assistantAuditError && <p role="alert">{assistantAuditError}</p>}
-        <div className="trajectory-toolbar" role="toolbar" aria-label="轨迹">
+        <div
+          className="trajectory-toolbar"
+          role="toolbar"
+          aria-label={t("trajectory.toolbar.aria")}
+        >
           <span className="trajectory-metric">
-            <Icon name="clock" size={13} /> 执行时长{" "}
+            <Icon name="clock" size={13} /> {t("trajectory.toolbar.duration")}{" "}
             <span data-testid="trajectory-total-duration">
               {timeOf(totalDuration)}
             </span>
@@ -1157,15 +684,17 @@ export function TrajectoryView({
             className="trajectory-metric"
             data-testid="trajectory-turn-count"
           >
-            {counts.turns} 轮次
+            {t("trajectory.toolbar.turns", { count: counts.turns })}
           </span>
-          <span className="trajectory-metric">{counts.tools} 调用</span>
+          <span className="trajectory-metric">
+            {t("trajectory.toolbar.calls", { count: counts.tools })}
+          </span>
           <label className="trajectory-search">
             <Icon name="search" size={14} />
             <input
               type="search"
-              aria-label="搜索轨迹"
-              placeholder="搜索"
+              aria-label={t("trajectory.toolbar.searchAria")}
+              placeholder={t("trajectory.toolbar.searchPlaceholder")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -1173,7 +702,7 @@ export function TrajectoryView({
           <button
             className="ghost-btn trajectory-copy"
             type="button"
-            aria-label="复制轨迹报告"
+            aria-label={t("trajectory.toolbar.copyReport")}
             disabled={!items.length}
             onClick={() => copy(report())}
           >
@@ -1187,7 +716,7 @@ export function TrajectoryView({
           // slider may not contain interactive children. Arrow keys still move
           // the selection.
           role="group"
-          aria-label="时间线概览，拖动以框选时间段，方向键切换条目"
+          aria-label={t("trajectory.timeline.aria")}
           tabIndex={0}
           onPointerDown={(event) => {
             // Segment buttons select their exact record. Capturing their pointer
@@ -1296,7 +825,7 @@ export function TrajectoryView({
               style={place((selected.start - origin) / domain)}
             />
           )}
-          {lanes.map(([lane, label], laneIndex) => (
+          {trajectoryLanes().map(([lane, label], laneIndex) => (
             <div className="trajectory-lane" key={lane} data-lane={lane}>
               <span>{label}</span>
               <div ref={laneIndex === 0 ? track : undefined}>
@@ -1309,7 +838,7 @@ export function TrajectoryView({
                       data-testid="trajectory-seg"
                       data-lane={lane}
                       data-status={item.status}
-                      aria-label={`选中 #${item.index} ${itemTitle(item)}${isFailed(item.status) ? `，${statusLabel(item.status)}` : ""}`}
+                      aria-label={`${t("trajectory.segment.selectAria", { index: item.index, title: itemTitle(item) })}${isFailed(item.status) ? `, ${statusLabel(item.status)}` : ""}`}
                       data-current={selected?.block.id === item.block.id}
                       data-duration-ms={elapsed(item.block) ?? undefined}
                       data-started-ms={item.block.startedMs ?? undefined}
@@ -1355,7 +884,7 @@ export function TrajectoryView({
             }}
           >
             {!visible.length ? (
-              <div className="trajectory-empty">当前会话暂无匹配轨迹</div>
+              <div className="trajectory-empty">{t("trajectory.empty")}</div>
             ) : (
               visible.map((item, index) => {
                 const boundary =
@@ -1364,7 +893,9 @@ export function TrajectoryView({
                   <div key={rowKey(item.block.id)}>
                     {boundary && (
                       <div className="trajectory-turn-mark">
-                        {item.turnKey ? `第 ${item.turn} 轮` : "—"}
+                        {item.turnKey
+                          ? t("trajectory.turnNumber", { turn: item.turn })
+                          : "—"}
                       </div>
                     )}
                     <button
@@ -1432,23 +963,23 @@ export function TrajectoryView({
               onWheelCapture={pauseInspection}
               className="trajectory-inspector"
               data-testid="trajectory-inspector"
-              aria-label="轨迹详情"
+              aria-label={t("trajectory.inspector.aria")}
             >
               <header>
                 <strong>
                   <TrajectoryTitle item={selected} />
                   <span className="trajectory-step-label">
                     {selected.turnKey
-                      ? `第 ${selected.turn} 轮`
+                      ? t("trajectory.turnNumber", { turn: selected.turn })
                       : selected.kind === "internal-assistant"
-                        ? "独立请求"
+                        ? t("trajectory.inspector.standaloneRequest")
                         : "—"}{" "}
                     · #{selected.index}
                   </span>
                 </strong>
                 <button
                   type="button"
-                  aria-label="关闭详情"
+                  aria-label={t("trajectory.inspector.closeAria")}
                   onClick={() => setSelectedId(null)}
                 >
                   <Icon name="close" size={15} />
@@ -1471,26 +1002,30 @@ export function TrajectoryView({
                 {tab === "overview" && (
                   <>
                     <section className="trajectory-pane">
-                      <h3>时间</h3>
+                      <h3>{t("trajectory.inspector.sectionTiming")}</h3>
                       <dl>
                         <div>
-                          <dt>来源</dt>
-                          <dd>步骤 #{selected.index}</dd>
+                          <dt>{t("trajectory.inspector.source")}</dt>
+                          <dd>
+                            {t("trajectory.inspector.stepIndex", {
+                              index: selected.index,
+                            })}
+                          </dd>
                         </div>
                         <div>
-                          <dt>状态</dt>
+                          <dt>{t("trajectory.inspector.status")}</dt>
                           <dd data-status={selected.status}>
                             {statusLabel(selected.status)}
                           </dd>
                         </div>
                         <div>
-                          <dt>时间</dt>
+                          <dt>{t("trajectory.inspector.time")}</dt>
                           <dd className="trajectory-range">
                             {timeRange(selected.block)}
                           </dd>
                         </div>
                         <div>
-                          <dt>总时长</dt>
+                          <dt>{t("trajectory.inspector.totalDuration")}</dt>
                           <dd>{selected.time}</dd>
                         </div>
                       </dl>
@@ -1498,9 +1033,9 @@ export function TrajectoryView({
                     {(selected.kind === "tool" ||
                       selected.kind === "subagent") && (
                       <section className="trajectory-pane">
-                        <h3>参数</h3>
+                        <h3>{t("trajectory.inspector.sectionArgs")}</h3>
                         <div className="trajectory-scroll-area">
-                          {selected.block.tool?.presentation === "view-image" ? (
+                          {selected.block.tool?.presentation === "reference" ? (
                             <RequestAudit
                               block={selected.block as any}
                               presentationScope={auditPresentationScope}
@@ -1512,14 +1047,14 @@ export function TrajectoryView({
                               value={selected.block.tool?.input}
                          projection={toolReferenceProjection(selected.block.tool?.input, selected.block.tool?.presentation, "arguments")}
                               testid="tool-payload-input"
-                              empty="未记录参数"
+                              empty={t("trajectory.inspector.noArgs")}
                             />
                           )}
                         </div>
                       </section>
                     )}
                     <section className="trajectory-pane">
-                      <h3>预览</h3>
+                      <h3>{t("trajectory.inspector.sectionPreview")}</h3>
                       <div className="trajectory-scroll-area">
                         {selected.block.tool ? (
                           <Payload
@@ -1528,7 +1063,7 @@ export function TrajectoryView({
                          projection={toolReferenceProjection(selected.block.payload.text, selected.block.payload.toolPresentation, "result")}
                             testid="tool-payload-output"
                             status={selected.status}
-                            empty="(无内容)"
+                            empty={t("trajectory.inspector.noContent")}
                           />
                         ) : (
                           <TrajectoryPreview
@@ -1537,7 +1072,7 @@ export function TrajectoryView({
                               selected.block.payload.text ||
                               terminalSummary(selected.block) ||
                               selected.summary ||
-                              "(无内容)"
+                              t("trajectory.inspector.noContent")
                             }
                           />
                         )}
@@ -1552,7 +1087,7 @@ export function TrajectoryView({
                       text={
                         selected.block.payload.text ||
                         terminalSummary(selected.block) ||
-                        "(无内容)"
+                        t("trajectory.inspector.noContent")
                       }
                     />
                   </div>
@@ -1573,7 +1108,7 @@ export function TrajectoryView({
                 )}
                 {tab === "input" && (
                   <div className="trajectory-scroll-area">
-                    {selected.block.tool?.presentation === "view-image" ? (
+                    {selected.block.tool?.presentation === "reference" ? (
                       <RequestAudit
                         block={selected.block as any}
                         presentationScope={auditPresentationScope}
@@ -1585,7 +1120,7 @@ export function TrajectoryView({
                         value={selected.block.tool?.input}
                          projection={toolReferenceProjection(selected.block.tool?.input, selected.block.tool?.presentation, "arguments")}
                         fillBody
-                        empty="未记录参数"
+                        empty={t("trajectory.inspector.noArgs")}
                       />
                     )}
                   </div>
@@ -1598,7 +1133,7 @@ export function TrajectoryView({
                          projection={toolReferenceProjection(selected.block.payload.text, selected.block.payload.toolPresentation, "result")}
                       status={isFailed(selected.status) ? "error" : undefined}
                       fillBody
-                      empty="未记录结果"
+                      empty={t("trajectory.inspector.noResult")}
                     />
                   </div>
                 )}

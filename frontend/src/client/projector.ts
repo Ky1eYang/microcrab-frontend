@@ -9,13 +9,13 @@ import {
   hasDisplayAttempt,
 } from "./display-graph";
 import { createBlock } from "./create-block";
+import { retainSettledReasoning } from "./display-window";
 export { createBlock } from "./create-block";
 import {
-  applyDisplayBatch,
   composeDisplayReasoning,
   flushDisplayProjection,
   replayDisplayObservations as replayDisplayRecords,
-} from "./display-replay";
+} from "./live-display";
 export function replayDisplayObservations(
   t: Transcript,
   sessionId: string,
@@ -210,6 +210,7 @@ export function sessionView(session: NativeSession): SessionView {
     appliedModelSelection: session.applied_model_selection,
     turnModelSelection: session.turn_model_selection,
     pendingModelChange: session.pending_model_change === true,
+    outputTokenBudget: session.output_token_budget,
     revision: session.revision,
     archived: session.archived,
     time: { created: session.created_at_ms, updated: session.updated_at_ms },
@@ -1255,6 +1256,7 @@ export function applySnapshot(
         call.payload.toolPresentation = block.payload.toolPresentation;
         call.payload.structured = block.payload.structured;
         call.payload.attachments = block.payload.attachments;
+        call.payload.mediaAttachments = block.payload.mediaAttachments;
         call.clientInvocationId = block.clientInvocationId;
         call.tool = {
           ...call.tool!,
@@ -1401,6 +1403,12 @@ export function applySnapshot(
     }
     composeDisplayGraph(t, displayPrior.blocks);
     projectDelegateChildren(t, snapshot.session.id, t.executionRows ?? []);
+  }
+  if (prior.historyView?.lineage === snapshot.history_view?.lineage &&
+    prior.settledReasoning && prior.settledReasoningSession === snapshot.session.id) {
+    t.settledReasoning = prior.settledReasoning;
+    t.settledReasoningSession = prior.settledReasoningSession;
+    retainSettledReasoning(t);
   }
   // Same-lineage reconciliation keeps the object a live delta already updated.
   // A changed body replaces that object; an unchanged one keeps its identity, so
@@ -1580,31 +1588,13 @@ export function flushProjectedDisplay(t: Transcript, sessionId: string): void {
 }
 export function applyEvent(t: Transcript, event: NativeEvent, compose = true) {
   const data = event.data as Record<string, any>;
-  if (event.event === "display.batch" || event.event === "display.settled") {
-    if (!data.child_session_id) {
-      applyDisplayBatch(
-        t,
-        event.session_id,
-        event.data as import("./types").NativeDisplayBatch,
-        compose,
-      );
-      if (compose)
-        projectDelegateChildren(
-          t,
-          event.session_id,
-          t.executionRows ?? [],
-          true,
-        );
-    }
-    return;
-  }
   if (
     event.event === "model_observation" &&
-    Number.isSafeInteger(data.archive_sequence) &&
+    Number.isSafeInteger(data.live_revision) &&
     typeof data.attempt_id === "string"
   ) {
     const record: NativeDisplayRecord = {
-      sequence: data.archive_sequence,
+      sequence: data.live_revision,
       attempt_id: data.attempt_id,
       event: data as NativeDisplayRecord["event"],
     };
@@ -1891,6 +1881,21 @@ export function applyEvent(t: Transcript, event: NativeEvent, compose = true) {
         ...data,
         execution_id: data.execution_id,
         call_id: data.call_id,
+        session_id: b.execution?.session_id ?? b.sessionId ?? event.session_id,
+        tool: b.execution?.tool ?? data.name ?? b.tool?.name ?? "tool",
+        agent: b.execution?.agent ?? "",
+        mode: b.execution?.mode ?? null,
+        status:
+          b.execution?.status ??
+          (terminal
+            ? data.phase === "failed"
+              ? "failed"
+              : "succeeded"
+            : ["cancelled", "canceled"].includes(data.phase)
+              ? "cancelled"
+              : data.phase === "interrupted" || data.phase === "cancelling"
+                ? data.phase
+                : "running"),
       };
     }
     if (typeof data.started_at_unix_ms === "number")
@@ -1918,7 +1923,7 @@ export function applyEvent(t: Transcript, event: NativeEvent, compose = true) {
     };
     const outcome =
       data.phase === "failed" ||
-      ["cancelled", "interrupted"].includes(b.tool.status)
+      (b.tool.status !== undefined && ["cancelled", "interrupted"].includes(b.tool.status))
         ? b.tool.status
         : executionToolOutcome(b.execution?.status);
     if (outcome) b.payload.observedToolOutcome = outcome;

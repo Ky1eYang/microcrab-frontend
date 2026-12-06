@@ -1,3 +1,5 @@
+import "./styles/tokens.css";
+import "./styles/base.css";
 import { useClientPlugins } from "./state";
 import {
   hasActiveSessionSidebarPlugin,
@@ -12,10 +14,9 @@ import "./features/action-menu.css";
 import "./features/plugin-block-variants.css";
 import "./styles/client-plugins.css";
 import "./styles/plugins.css";
-import { PermissionProposalDialog } from "./features/PermissionProposalDialog";
 import { reportDiagnostic } from "./client/diagnostics";
 import { preference } from "./client/storage";
-import { syncLocaleFromPreference } from "./i18n";
+import { syncLocaleFromPreference, t } from "./i18n";
 import { RecoveredDrafts } from "./features/RecoveredDrafts";
 import { LoginPage } from "./login";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
@@ -25,18 +26,20 @@ import { Icon, useMenuEscape } from "./features/shared";
 import { SessionRail } from "./shell/SessionRail";
 import { Header } from "./shell/Header";
 import { HomePage } from "./shell/HomePage";
-import { ConversationPage } from "./features/conversation";
+import { ConversationPage } from "./features/conversation/ConversationPage";
 import { RightRail } from "./features/rightRail";
 import { DashboardPage } from "./features/management";
 import { PopupView } from "./features/popups";
-import "./styles/tokens.css";
 import "./styles/chrome.css";
+import "./styles/controls.css";
 import "./styles/components.css";
+import "./styles/notice.css";
 import "./features/citations/citations.css";
 import "./features/visualizers/visualizers.css";
 import "./features/questions/question-images.css";
 import "./styles/interaction-polish.css";
 import "./styles/dashboard.css";
+import "./styles/frame.css";
 
 // The app menus, their triggers and the click-outside backdrop.
 const MENU_PARTS = [
@@ -136,6 +139,31 @@ function Layout() {
   useEffect(() => {
     document.title = "microcrab";
   }, []);
+  const dashboard = state.page === "dashboard";
+  const dashboardOpener = useRef<HTMLElement | null>(null);
+  const wasDashboard = useRef(false);
+  useEffect(() => {
+    if (dashboard && !wasDashboard.current) {
+      dashboardOpener.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (
+      !dashboard &&
+      wasDashboard.current &&
+      (state.page === "conversation" || state.page === "home")
+    ) {
+      requestAnimationFrame(() => {
+        const opener = dashboardOpener.current;
+        if (opener && opener.isConnected && !opener.closest("[inert]")) {
+          opener.focus({ preventScroll: true });
+          return;
+        }
+        document
+          .querySelector<HTMLElement>('[data-testid="rail-dashboard-btn"], [data-testid="header-open-rail"]')
+          ?.focus({ preventScroll: true });
+      });
+    }
+    wasDashboard.current = dashboard;
+  }, [dashboard, state.page]);
   return (
     <>
       {menu && (
@@ -147,59 +175,59 @@ function Layout() {
           }}
         />
       )}
-      {state.page === "dashboard" ? (
-        <DashboardPage />
-      ) : (
-        <div
-          className="shell"
-          data-session-status={sessionStatus ?? undefined}
-          data-rail-collapsed={state.railCollapsed}
-          data-left-collapsed={state.railCollapsed}
-          data-right-collapsed={!canShowRightRail || state.rightRailCollapsed}
-        >
-          <SessionRail />
-          <div className="main-container">
-            <Header />
-            <PluginSubmitNotice />
-            <main
-              className="page"
-              id="main-view-panel"
-              {...(state.page === "conversation" && state.sessionId
-                ? {
-                    role: "tabpanel",
-                    "aria-labelledby": selectedPlugin
-                      ? `view-tab-plugin-${selectedPlugin}`
-                      : `view-tab-${state.viewMode}`,
-                  }
-                : {})}
-            >
-              {(state.page === "conversation" ||
-                state.page === "plugins" ||
-                state.page === "plugin") && (
-                <div
-                  className="retained-conversation-page"
-                  data-inactive={state.page !== "conversation"}
-                  inert={state.page !== "conversation"}
-                  aria-hidden={state.page !== "conversation"}
-                >
-                  <ConversationPage active={state.page === "conversation"} />
-                </div>
-              )}
-              {state.page === "plugins" ? (
-                <PluginsPage />
-              ) : state.page === "plugin" ? (
-                <ExpandedPluginPage />
-              ) : state.page !== "conversation" ? (
-                <HomePage />
-              ) : null}
-            </main>
-          </div>
-          <RightRail />
+      {dashboard && <DashboardPage />}
+      <div
+        className="shell"
+        hidden={dashboard}
+        inert={dashboard || undefined}
+        aria-hidden={dashboard || undefined}
+        data-session-status={sessionStatus ?? undefined}
+        data-rail-collapsed={state.railCollapsed}
+        data-left-collapsed={state.railCollapsed}
+        data-right-collapsed={!canShowRightRail || state.rightRailCollapsed}
+      >
+        <SessionRail />
+        <div className="main-container">
+          <Header />
+          <PluginSubmitNotice />
+          <main
+            className="page"
+            id="main-view-panel"
+            {...(state.page === "conversation" && state.sessionId
+              ? {
+                  role: "tabpanel",
+                  "aria-labelledby": selectedPlugin
+                    ? `view-tab-plugin-${selectedPlugin}`
+                    : `view-tab-${state.viewMode}`,
+                }
+              : {})}
+          >
+            {(state.page === "conversation" ||
+              state.page === "plugins" ||
+              state.page === "plugin" ||
+              (dashboard && !!state.sessionId)) && (
+              <div
+                className="retained-conversation-page"
+                data-inactive={state.page !== "conversation"}
+                inert={state.page !== "conversation"}
+                aria-hidden={state.page !== "conversation"}
+              >
+                <ConversationPage active={state.page === "conversation"} />
+              </div>
+            )}
+            {state.page === "plugins" ? (
+              <PluginsPage layout="standalone" sessionId={null} />
+            ) : state.page === "plugin" ? (
+              <ExpandedPluginPage />
+            ) : state.page !== "conversation" && !dashboard ? (
+              <HomePage />
+            ) : null}
+          </main>
         </div>
-      )}
+        <RightRail />
+      </div>
       <PluginWorkspaceDialog />
       <PopupView />
-      <PermissionProposalDialog />
       {state.toast && (
         <ToastBanner
           toast={state.toast}
@@ -298,7 +326,7 @@ function ToastBanner({
       <button
         type="button"
         className="toast-close"
-        aria-label="关闭提示"
+        aria-label={t("toast.close")}
         onClick={(e) => {
           e.stopPropagation();
           dismissRef.current();
@@ -334,11 +362,11 @@ class ErrorBoundary extends Component<
             padding: "var(--sp-5)",
           }}
         >
-          <strong>前端发生错误</strong>
+          <strong>{t("errorBoundary.title")}</strong>
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {this.state.error.message}
           </pre>
-          <button onClick={() => location.reload()}>刷新页面</button>
+          <button onClick={() => location.reload()}>{t("errorBoundary.reload")}</button>
         </div>
       );
     return this.props.children;

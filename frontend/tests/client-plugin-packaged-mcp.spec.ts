@@ -71,7 +71,9 @@ async function openManager(page: Page, session: boolean, hash: string) {
   await manager.locator(`[data-plugin-nav-id="${pluginId}"]`).click();
   const plugin = manager.locator(`article[data-plugin-id="${pluginId}"]`);
   await expect(plugin).toHaveAttribute("data-status", "ready");
-  await expect(plugin.locator(".client-plugin-hash-value")).toHaveText(hash);
+  await expect(plugin.locator(".client-plugin-hash-value")).toHaveText(
+    `${hash.slice(0, 16)}…`,
+  );
   const webview = plugin.getByTestId("plugin-webview");
   await expect(webview).toHaveAttribute("data-status", "ready");
   await expect(webview).toHaveAttribute("sandbox", "allow-scripts");

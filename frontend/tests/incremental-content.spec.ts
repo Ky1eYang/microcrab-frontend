@@ -375,6 +375,13 @@ test("wire-cloned snapshots, terminal receipts and reconnect keep unchanged stre
       session_id: "s1",
       method: "turn.submit",
       status: "completed",
+      version: 1,
+      revision: 1,
+      owner: "u1",
+      payload_hash: "h",
+      created_at_ms: 1,
+      updated_at_ms: 1,
+      result: null,
     },
   });
   assertIdentity();

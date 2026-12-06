@@ -253,6 +253,7 @@ export async function nativeBackend(
           };
         }
       | undefined
+      | void
       | Promise<
           | { data: unknown }
           | {
@@ -263,6 +264,7 @@ export async function nativeBackend(
               };
             }
           | undefined
+          | void
         >;
     submitError?: {
       code: string;
@@ -398,7 +400,7 @@ export async function nativeBackend(
     sequence: number;
   } | null = null;
   /** Publish one owner-level list event, as the server does after a write. */
-  const listEvent = (event: string, data: any) => {
+  const listEvent = (event: string, data: any, _sessionId?: string) => {
     if (!listWatch) return;
     listWatch.socket.send(
       JSON.stringify({
@@ -449,9 +451,11 @@ export async function nativeBackend(
     "agent.catalog",
     "session.list",
     "session.create",
+    "session.create.operation",
     "session.open",
     "session.close",
-    "display.subscribe",
+    "display.blocks",
+    "display.ack",
     "sessions.watch",
     "host.relay_attach",
     "session.rename",
@@ -475,7 +479,13 @@ export async function nativeBackend(
   methods.push(...(options.extraMethods ?? []));
   for (const m of options.withoutMethods ?? [])
     if (methods.includes(m)) methods.splice(methods.indexOf(m), 1);
-  if (options.children) methods.push("session.children", "session.child");
+  if (options.children)
+    methods.push(
+      "session.children",
+      "session.child",
+      "session.child.permission.get",
+      "session.child.permission.set",
+    );
   if (options.permissionRequests) methods.push("permission.reply");
   if (options.roundLimitRequests) methods.push("round_limit.reply");
   if (options.clientTools)
@@ -577,7 +587,7 @@ export async function nativeBackend(
     }
     socket.onMessage((raw) => relayFrames.push(raw));
   });
-  await page.route("**/api/**", (route) => {
+  await page.route((url) => url.pathname.startsWith("/api/"), (route) => {
     const request = route.request(),
       url = new URL(request.url()),
       path = url.pathname;
@@ -886,6 +896,66 @@ export async function nativeBackend(
       });
     if (
       path.startsWith("/api/v1/sessions/s1/children/") &&
+      path.endsWith("/permission")
+    ) {
+      const childId = decodeURIComponent(path.split("/").at(-2)!);
+      const child = children.find((item) => item.id === childId);
+      if (!child) return reject(404, "unavailable", "Child record unavailable");
+      const current = (child as any).__permission ?? {
+        revision: 1,
+        editable: child.editable ?? child.interaction !== "return",
+        controlling_session_id: "s1",
+        parent_session_id: "s1",
+        child_id: child.id,
+        agent: child.name,
+        mode: "build",
+        interaction: child.interaction ?? "persistent",
+        status: child.status,
+        effective_permissions: {
+          inherited: { defaults: [] },
+          overrides: [],
+          active_delegated_grants: [],
+        },
+        inherited_rules: { defaults: [] },
+        user_overrides: [],
+        delegated_grants: [],
+        recorded_decisions: [],
+      };
+      if (verb === "GET") return reply(current);
+      if (verb === "PUT") {
+        if (!current.editable)
+          return reject(
+            409,
+            "child_not_editable",
+            "Finished child cannot resume and its permissions cannot be edited",
+          );
+        if (body.expected_revision !== current.revision)
+          return reject(
+            409,
+            "revision_conflict",
+            "Child permission revision changed",
+          );
+        const revokeSet = new Set<string>(body.revoke_grant_ids ?? []);
+        const grants = (current.delegated_grants ?? []).map((grant: any) =>
+          revokeSet.has(grant.grant_id) ? { ...grant, revoked: true } : grant,
+        );
+        const next = {
+          ...current,
+          revision: current.revision + 1,
+          user_overrides: body.overrides ?? [],
+          delegated_grants: grants,
+          effective_permissions: {
+            inherited: current.inherited_rules,
+            overrides: body.overrides ?? [],
+            active_delegated_grants: grants.filter((g: any) => !g.revoked),
+          },
+        };
+        (child as any).__permission = next;
+        return reply(next);
+      }
+    }
+    if (
+      path.startsWith("/api/v1/sessions/s1/children/") &&
       path.endsWith("/enter") &&
       verb === "POST"
     ) {
@@ -952,6 +1022,12 @@ export async function nativeBackend(
   await page.routeWebSocket(/\/api\/(?:v1\/)?ws(?:\?.*)?$/, (socket) => {
     nativeUrls.push(socket.url());
     sockets.push(socket);
+    const relayRoutes = new Map<string, unknown>();
+    socket.onClose(() => {
+      for (const [id, route] of relayRoutes) {
+        if (directHosts.get(id) === route) directHosts.delete(id);
+      }
+    });
     socket.onMessage(async (raw) => {
       if (typeof raw !== "string") {
         relayFrames.push(raw);
@@ -998,14 +1074,19 @@ export async function nativeBackend(
           command.params.project_id,
           "connect",
           command.params,
-          (value) =>
-            result({
+          (value) => {
+            const projectId = command.params.project_id;
+            const host = directHosts.get(projectId);
+            host.carrier_mode = "browser_relay";
+            relayRoutes.set(projectId, host);
+            return result({
               ...value,
               relay_release: {
                 relay_id: crypto.randomUUID(),
                 relay_generation: String(++relayGeneration),
               },
-            }),
+            });
+          },
           (_status, code, message) =>
             socket.send(
               JSON.stringify({
@@ -1137,6 +1218,11 @@ export async function nativeBackend(
         if (options.attachDelayMs) setTimeout(establish, options.attachDelayMs);
         else establish();
       }
+      const sendSequenced = (json: string) => {
+        const frame = JSON.parse(json);
+        if (frame.type === "result") frame.sequence = ++meta.sequence;
+        socket.send(JSON.stringify(frame));
+      };
       let clientToolsBound = false;
       socket.onMessage(async (raw) => {
         const command = JSON.parse(String(raw));
@@ -1146,10 +1232,11 @@ export async function nativeBackend(
           value: sessionId,
           enumerable: false,
         });
+        if (command.method === "display.ack") return;
         commands.push(command);
         const handled = await options.sessionCommand?.(command, sessionId);
         if (handled) {
-          socket.send(
+          sendSequenced(
             JSON.stringify(
               "error" in handled
                 ? {
@@ -1183,7 +1270,7 @@ export async function nativeBackend(
               !request ||
               !["allow", "deny"].includes(params.decision)
             ) {
-              socket.send(
+              sendSequenced(
                 JSON.stringify({
                   v: 1,
                   type: "result",
@@ -1202,6 +1289,9 @@ export async function nativeBackend(
             data = {
               request_id: request.request_id,
               decision: params.decision,
+              ...(params.user_reason !== undefined
+                ? { user_reason: params.user_reason }
+                : {}),
               remembered: false,
               duplicate,
             };
@@ -1230,7 +1320,7 @@ export async function nativeBackend(
               command.params.lease_id !== binding.lease_id ||
               !call
             ) {
-              socket.send(
+              sendSequenced(
                 JSON.stringify({
                   v: 1,
                   type: "result",
@@ -1286,8 +1376,8 @@ export async function nativeBackend(
             clientToolsBound = false;
             data = { removed: true };
             break;
-          case "display.subscribe":
-            data = { accepted: true };
+          case "display.blocks":
+            data = { history_lineage: command.params.history_lineage, coverage: "available", blocks: [], next_cursor: null };
             break;
           case "round_limit.reply": {
             const index = pendingRoundLimits.findIndex(
@@ -1308,7 +1398,7 @@ export async function nativeBackend(
               break;
             }
             if (options.submitError) {
-              socket.send(
+              sendSequenced(
                 JSON.stringify({
                   v: 1,
                   type: "result",
@@ -1369,7 +1459,7 @@ export async function nativeBackend(
               data = await options.retryTurn(command);
               break;
             }
-            socket.send(
+            sendSequenced(
               JSON.stringify({
                 v: 1,
                 type: "result",
@@ -1388,7 +1478,7 @@ export async function nativeBackend(
               sessionId,
             );
             if (page?.error) {
-              socket.send(
+              sendSequenced(
                 JSON.stringify({
                   v: 1,
                   type: "result",
@@ -1424,7 +1514,7 @@ export async function nativeBackend(
             };
             break;
           default:
-            socket.send(
+            sendSequenced(
               JSON.stringify({
                 v: 1,
                 type: "result",
@@ -1439,7 +1529,7 @@ export async function nativeBackend(
             return;
         }
         const reply = () =>
-          socket.send(
+          sendSequenced(
             JSON.stringify({
               v: 1,
               type: "result",
@@ -1562,7 +1652,7 @@ export async function nativeBackend(
      * snapshot and frame field overrides (for malformed-frame tests). */
     releaseSubscription(
       index = 0,
-      replacement?: Record<string, unknown>,
+      replacement?: NativeSnapshot | Record<string, unknown>,
       frame: Record<string, unknown> = {},
     ) {
       const held = pendingSubscriptions.splice(index, 1)[0];

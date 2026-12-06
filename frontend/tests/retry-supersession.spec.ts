@@ -79,7 +79,7 @@ test("authoritative retry admission supersedes only its exact failed operation",
   expect(errors(prior)).toEqual([unrelated.id]);
   const admitted = {
     ...snapshot,
-    session: { ...snapshot.session, status: "running" },
+    session: { ...snapshot.session, status: "running" as const },
     operations: [failure, unrelated, retry],
   };
   expect(errors(applySnapshot(admitted, before))).toEqual([unrelated.id]);
@@ -470,7 +470,7 @@ test("autonomous inbox identity rebinds exact failed call without shortening liv
     generation: "g",
     sequence: 1,
     session_id: "s1",
-    event: "model_observation",
+    event: "model_observation" as const,
     data: {
       operation_id: "inbox:0:1",
       call_id: "inbox-call",

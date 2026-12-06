@@ -1,4 +1,4 @@
-import type { NativeMessage, NativeSnapshot } from "./types";
+import type { HistoryTransition, NativeMessage, NativeSnapshot } from "./types";
 
 /**
  * Incremental session protocol (v0.1.14). The server never pushes a whole
@@ -17,6 +17,7 @@ export interface BlocksEvent {
   messages_truncated?: boolean;
   next_cursor?: number | null;
   history_view?: NativeSnapshot["history_view"];
+  transition?: HistoryTransition;
 }
 
 export interface Materialized {
@@ -65,6 +66,19 @@ export function materialize(
           new Set(blocks.ids).size !== blocks.ids.length))
     )
       return { view, incomplete: true, changed: false };
+    if (blocks.transition) {
+      const transition = blocks.transition;
+      if (
+        event !== "blocks.upsert" ||
+        transition.operation_id !== view.history_transition?.operation_id ||
+        transition.previous_lineage !== view.history_view?.lineage ||
+        transition.lineage !== blocks.history_view?.lineage ||
+        (transition.retained_message_id != null &&
+          (!view.messages.some((row) => row.id === transition.retained_message_id) ||
+            !blocks.ids?.includes(transition.retained_message_id)))
+      )
+        return { view, incomplete: true, changed: false };
+    }
     let messages: NativeMessage[];
     let incomplete = false;
     if (event === "blocks.page") messages = blocks.messages ?? [];

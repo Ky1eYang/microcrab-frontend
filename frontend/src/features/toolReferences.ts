@@ -14,20 +14,20 @@ type Direction = "arguments" | "result";
 function isFileVersion(path: Path, direction: Direction) {
   if (direction === "arguments")
     return (
-      (path.length === 1 && path[0] === "expected_version") ||
-      (path.length === 4 &&
+      (path.length === 1 && (path[0] === "expected_version" || path[0] === "expected_hash")) ||
+      ((path.length === 3 || path.length === 4) &&
         path[0] === "preconditions" &&
         typeof path[1] === "number" &&
         path[2] === "expected" &&
-        path[3] === "version")
+        (path.length === 3 || path[3] === "version"))
     );
   return (
-    (path.length === 1 && path[0] === "version") ||
+    (path.length === 1 && (path[0] === "version" || path[0] === "file_hash")) ||
     (path.length === 4 &&
       path[0] === "receipts" &&
       typeof path[1] === "number" &&
       path[2] === "outcome" &&
-      path[3] === "version")
+      (path[3] === "version" || path[3] === "file_hash"))
   );
 }
 
@@ -109,12 +109,6 @@ export function toolReferenceProjection(
       path[0] === "artifact"
     )
       return "digest";
-    if (
-      direction === "arguments" &&
-      presentation === "view-image" &&
-      path[0] === "image_url"
-    )
-      return "internal-image";
     return undefined;
   });
 }

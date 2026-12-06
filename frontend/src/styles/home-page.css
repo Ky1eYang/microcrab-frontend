@@ -44,7 +44,7 @@
 
 .home-page-container .home-composer-box {
   border-color: var(--border-strong);
-  border-radius: 14px;
+  border-radius: var(--r-frame);
   box-shadow: var(--shadow-composer);
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
@@ -53,12 +53,12 @@
   border-color: var(--control-border);
 }
 
-.home-page-container .home-composer-box:has(> .home-composer-textarea:focus-visible) {
+.home-page-container .home-composer-box:has(> .composer-editor > .home-composer-textarea:focus-visible) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-.home-page-container .home-composer-box > .home-composer-textarea {
+.home-page-container .composer-editor > .home-composer-textarea {
   padding: var(--sp-4) var(--sp-4) var(--sp-2);
   font-size: var(--fs-lg);
 }
@@ -80,7 +80,7 @@
     padding: var(--sp-4) var(--sp-3);
   }
 
-  .home-page-container .home-composer-box > .home-composer-textarea {
+  .home-page-container .composer-editor > .home-composer-textarea {
     padding-inline: var(--sp-3);
   }
 }

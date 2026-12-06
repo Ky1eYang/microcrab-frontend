@@ -24,7 +24,10 @@ export function UserCard({ compact = false }: { compact?: boolean }) {
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [open]);
-  const choose = (action: string, keepOpen = false) => {
+  const choose = (
+    action: "OpenSettings" | "ToggleTheme" | "Help" | "Logout",
+    keepOpen = false,
+  ) => {
     if (!keepOpen) setOpen(false);
     if (action === "Help") {
       dispatch({

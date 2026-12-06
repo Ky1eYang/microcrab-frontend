@@ -17,6 +17,7 @@ const FIELDS = [
   "review_reason",
   "decision",
   "reason",
+  "user_reason",
   "remembered",
 ];
 /** Safe final receipts contain attribution only, never original arguments. */
@@ -45,6 +46,7 @@ export function validatePermissionDecision(
     "owning_session_id",
     "review_reason",
     "reason",
+    "user_reason",
   ])
     if (
       value[field] !== undefined &&

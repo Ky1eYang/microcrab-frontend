@@ -11,17 +11,19 @@ test("emitted MCP settings configure and revoke an exact disabled service", asyn
   await page.goto("/#/session/s1/plugins");
   const manager = page.getByTestId("client-plugins-manager");
   await manager.locator('[data-plugin-nav-id="microcrab.mcp-bridge"]').click();
-  const surface = manager.getByTestId("plugin-setting-surface");
-  await expect(surface.getByText("MCP 服务器", { exact: true })).toBeVisible();
-  await surface.getByLabel("服务器 ID", { exact: true }).fill("production-fixture");
-  await surface.getByLabel("HTTP(S) 地址", { exact: true }).fill("https://production-mcp.example.test/mcp");
-  await surface.getByLabel("授权", { exact: true }).selectOption("false");
-  await surface.getByRole("button", { name: "添加或更新服务器", exact: true }).click();
-  await expect(surface.getByRole("button", { name: "移除并撤销授权", exact: true })).toBeVisible();
-  await expect(surface.getByText("production-fixture", { exact: true })).toBeVisible();
+  const surface = manager.getByTestId("plugin-setting-surface").frameLocator("iframe");
+  await expect(surface.getByTestId("mcp-settings")).toBeVisible();
+  await surface.getByTestId("add-server").click();
+  await surface.getByTestId("server-id").fill("production-fixture");
+  await surface.getByTestId("server-endpoint").fill("https://production-mcp.example.test/mcp");
+  await surface.getByTestId("server-enabled").uncheck();
+  await surface.getByTestId("save-config").click();
+  const row = surface.getByTestId("server-row");
+  await expect(row).toHaveText(/production-fixture/);
   expect(externalCalls).toBe(0);
-  await surface.getByRole("button", { name: "移除并撤销授权", exact: true }).click();
-  await expect(surface.getByRole("button", { name: "移除并撤销授权", exact: true })).toHaveCount(0);
+  await row.getByTestId("remove-server").click();
+  await surface.getByTestId("delete-confirm").click();
+  await expect(row).toHaveCount(0);
   expect(externalCalls).toBe(0);
 });
 
@@ -56,17 +58,16 @@ test("emitted State Viewer Worker renders full-page UI across themes and mobile 
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/#/session/s1/plugins/microcrab.state-viewer");
   const expanded = page.getByTestId("expanded-plugin-page");
+  const state = expanded.frameLocator("iframe");
   await expect(
-    expanded.getByText("controlled-browser-fixture", { exact: false }),
+    state.getByText("controlled-browser-fixture", { exact: false }),
   ).toBeVisible({ timeout: 20000 });
   await expect(
-    expanded.getByText("owner-visible fixture value", { exact: false }),
+    state.getByText("owner-visible fixture value", { exact: false }),
   ).toHaveCount(0);
-  await expanded
-    .getByRole("button", { name: /^显示模型不可见的值/, pressed: false })
-    .click();
+  await state.locator("#btn-invisible").click();
   await expect(
-    expanded.getByText("owner-visible fixture value", { exact: false }),
+    state.getByText("owner-visible fixture value", { exact: false }),
   ).toBeVisible();
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });

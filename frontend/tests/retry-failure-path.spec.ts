@@ -128,7 +128,7 @@ test("a live terminal model failure binds retry after invalidation and bounded r
   };
   snapshot.messages[0].position = position;
   snapshot.operations = [failure, ...older];
-  snapshot.operations_truncated = true;
+  snapshot.executions_truncated = true;
   backend.event("turn", failure);
   backend.publish(snapshot);
   const check = async () => {
@@ -223,4 +223,137 @@ test("cancelled pre-admission attempt shows Retry only for the exact backend wit
   expect(
     backend.commands.filter((command) => command.method === "turn.retry"),
   ).toHaveLength(0);
+});
+
+test("stopped turn renders one localized notice once across receipts, preserves partial output, and keeps distinct details", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("microcrab.ui.locale")) {
+      localStorage.setItem("microcrab.ui.locale", "zh-CN");
+    }
+  });
+  const backend = await nativeBackend(page, { extraMethods: ["turn.retry"] });
+  const snapshot = backend.snapshot();
+  const position = { epoch: 0, turn: 1, round: 1 };
+  snapshot.messages = [
+    {
+      id: "stopped-user",
+      role: "user",
+      text: "请整理输出",
+      parts: [],
+      tool_calls: [],
+      position,
+    },
+    {
+      id: "stopped-assistant-partial",
+      role: "assistant",
+      text: "这是中断前已经生成的部分正文。",
+      parts: [{ type: "text", text: "这是中断前已经生成的部分正文。" }],
+      tool_calls: [],
+      position,
+    },
+  ];
+  snapshot.operations = [
+    {
+      version: 1,
+      id: "stopped-canonical",
+      session_id: "s1",
+      owner: "u1",
+      method: "turn.submit",
+      payload_hash: "fixture",
+      status: "cancelled",
+      revision: 1,
+      created_at_ms: 10,
+      updated_at_ms: 11,
+      result: {
+        error: {
+          code: "cancelled",
+          message: "Stopped by user",
+          details: { cancel_reason: "user_requested" },
+        },
+        partial_output: {
+          call_id: "partial-call",
+          epoch: 0,
+          turn: 1,
+          round: 1,
+          reasoning: "这是中断前的推理过程。",
+          text: "这是中断前未落盘的补充片段。",
+          truncated: false,
+        },
+        position,
+        after_message_id: "stopped-assistant-partial",
+        retry_ready: true,
+      },
+    },
+    {
+      version: 1,
+      id: "stopped-custom-detail",
+      session_id: "s1",
+      owner: "u1",
+      method: "turn.submit",
+      payload_hash: "fixture",
+      status: "cancelled",
+      revision: 2,
+      created_at_ms: 12,
+      updated_at_ms: 13,
+      result: {
+        error: {
+          code: "cancelled",
+          message: "Budget guard tripped before stop",
+          details: { cancel_reason: "user_requested" },
+        },
+        position: { epoch: 0, turn: 2, round: 1 },
+        after_message_id: "stopped-assistant-partial",
+        retry_ready: false,
+      },
+    },
+  ];
+  Object.assign(snapshot.session, {
+    status: "idle",
+    retry_ready: true,
+    retry_operation_id: "stopped-canonical",
+  });
+
+  await page.goto("/#session/s1");
+
+  const assertZhStopView = async () => {
+    const notices = page.getByTestId("operation-failure");
+    await expect(notices).toHaveCount(2);
+    const canonicalText = await notices.first().innerText();
+    expect(canonicalText.match(/操作已停止/g)).toHaveLength(1);
+    expect(canonicalText.match(/已由用户停止/g)).toHaveLength(1);
+    expect(canonicalText).not.toContain("Stopped by user");
+    // Ensure synthetic failure block does not leak duplicate Markdown fallback text.
+    const canonicalMessage = notices.first().locator("..");
+    const fullCardText = await canonicalMessage.innerText();
+    expect(fullCardText.match(/已由用户停止/g)).toHaveLength(1);
+
+    // Distinct custom details still render alongside the localized reason.
+    const customText = await notices.nth(1).innerText();
+    expect(customText).toContain("已由用户停止");
+    expect(customText).toContain("Budget guard tripped before stop");
+
+    // Partial assistant response and reasoning stay visible.
+    await expect(page.getByText("这是中断前已经生成的部分正文。")).toBeVisible();
+    const think = page.getByTestId("think-block");
+    await expect(think).toBeVisible();
+    if ((await think.getAttribute("data-expanded")) !== "true") {
+      await think.locator(".think-toggle-btn").click();
+    }
+    await expect(think).toHaveAttribute("data-expanded", "true");
+    await expect(think.locator(".think-content")).toContainText("这是中断前的推理过程。");
+  };
+
+  await assertZhStopView();
+  backend.publish(snapshot);
+  await assertZhStopView();
+  await page.reload();
+  await assertZhStopView();
+
+  await page.evaluate(() => localStorage.setItem("microcrab.ui.locale", "en"));
+  await page.reload();
+  const firstNoticeEn = await page.getByTestId("operation-failure").first().innerText();
+  expect(firstNoticeEn.match(/Operation stopped/g)).toHaveLength(1);
+  expect(firstNoticeEn.match(/Stopped by user/g)).toHaveLength(1);
 });

@@ -90,7 +90,7 @@ test("browser completion collapses the same thinking node through canonical idle
   const send = (record: ReturnType<typeof chunk>) =>
     backend.event("model_observation", {
       ...record.event,
-      archive_sequence: record.sequence,
+      live_revision: record.sequence,
       attempt_id: record.attempt_id,
     });
   send(canonical(1, "user-node", null, user));

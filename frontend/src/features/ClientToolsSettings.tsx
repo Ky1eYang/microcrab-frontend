@@ -21,16 +21,20 @@ export function ClientToolsSettings() {
         )}
       </div>
       <p className="settings-description">{t("clientTools.intro")}</p>
-      <Executions />
       <div className="settings-actions-row">
         <button
           type="button"
           className="ghost-btn"
-          onClick={() => void dispatch({ type: "OpenPlugins" })}
+          data-testid="client-tools-open-plugins"
+          onClick={() => {
+            void dispatch({ type: "DismissPopup" });
+            void dispatch({ type: "OpenPlugins" });
+          }}
         >
-          {t("plugins.title")}
+          {t("clientTools.openPlugins")}
         </button>
       </div>
+      <Executions />
     </section>
   );
 }

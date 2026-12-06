@@ -68,6 +68,8 @@ export function FloatingScrollButton({
       observer.observe(el);
       const inner = el.querySelector(".transcript-inner");
       if (inner) observer.observe(inner);
+      const footer = el.querySelector(".conversation-input-outer-wrap");
+      if (footer) observer.observe(footer);
       return () => {
         observer.disconnect();
         el.removeEventListener("scroll", checkScroll);

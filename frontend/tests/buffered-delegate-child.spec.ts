@@ -71,7 +71,7 @@ test("typed binding requires the selected exact execution and ignores ordinary r
     (block) => block.callId === "delegate-call",
   )!;
   expect(childId(block)).toBe(child);
-  expect(block.tool.status).toBe("running");
+  expect(block.tool?.status).toBe("running");
   expect(block.payload.text).toBe(
     JSON.stringify({ execution_id: 7, session_id: "s1" }),
   );
@@ -85,7 +85,7 @@ test("typed binding requires the selected exact execution and ignores ordinary r
     event: "executions.updated",
     data: { items: [execution("succeeded")] },
   });
-  expect(block.tool.status).toBe("completed");
+  expect(block.tool?.status).toBe("completed");
   for (const text of [
     JSON.stringify({ execution_id: 8, session_id: "s1" }),
     JSON.stringify({ execution_id: 7, session_id: "another" }),

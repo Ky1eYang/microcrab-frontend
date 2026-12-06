@@ -20,8 +20,8 @@ Playwright browsers.
 
 ```sh
 npm run build -- --manifest
-npm run test:browser -- --config playwright.visuals.config.ts --workers=1
-npm run test:browser -- --config playwright.visuals-production.config.ts --workers=1
+npm run test:browser -- --config playwright.config.ts --workers=1 rich-visuals.spec.ts chart-interactions.spec.ts content-inspection.spec.ts svg-policy.spec.ts markdown-svg-integration.spec.ts extended-typography.spec.ts question-markdown-svg.spec.ts
+npm run test:browser -- --config playwright.production.config.ts --workers=1 rich-visuals-production.spec.ts question-markdown-svg.spec.ts question-markdown-images.spec.ts
 ```
 
-Ports default to 18087/18088 and can be selected through MICROCRAB_VISUAL_TEST_PORT / MICROCRAB_VISUAL_PRODUCTION_PORT. Playwright manages the ephemeral fixture/preview processes. Production verification traverses only static entry imports and asserts zero rich-engine/CSS/font references; separately it records requests from unchanged emitted production files and asserts zero rich-engine/font startup requests. Engine gzip ceilings: Mermaid core 180,000 bytes, ECharts engine 220,000, KaTeX 90,000, math wrapper 12,000. These are per emitted entry chunk, not total transitive first-render costs. Mermaid additionally loads the selected diagram/layout dependencies. Small parser/dispatch code does add initial overhead; no zero-overhead or baseline-delta claim is made.
+Ports default to `18080` / `18081` and can be selected through `MICROCRAB_TEST_PORT` / `MICROCRAB_PREVIEW_PORT`. Playwright manages the ephemeral fixture/preview processes. Production verification traverses only static entry imports and asserts zero rich-engine/CSS/font references; separately it records requests from unchanged emitted production files and asserts zero rich-engine/font startup requests. Engine gzip ceilings: Mermaid core 180,000 bytes, ECharts engine 220,000, KaTeX 90,000, math wrapper 12,000. These are per emitted entry chunk, not total transitive first-render costs. Mermaid additionally loads the selected diagram/layout dependencies. Small parser/dispatch code does add initial overhead; no zero-overhead or baseline-delta claim is made.

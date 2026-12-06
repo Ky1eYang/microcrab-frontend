@@ -126,6 +126,9 @@ test("composer opens pinned modes and sends exact scoped rules and model identit
   ).toBe(true);
   await entry.click();
   const dialog = page.getByTestId("session-permissions");
+  const pwshToggle = dialog
+    .locator('[data-tool="pwsh"] [data-testid="session-permission-tool-toggle"]');
+  await pwshToggle.click();
   await expect(dialog.getByText("Pinned shell", { exact: true })).toBeVisible();
   await expect(
     dialog
@@ -139,6 +142,9 @@ test("composer opens pinned modes and sends exact scoped rules and model identit
     dialog.getByTestId("session-permission-draft-label"),
   ).toContainText("已保存配置");
   await dialog.getByRole("tab", { name: "coding · plan", exact: true }).click();
+  const readToggle = dialog
+    .locator('[data-tool="read"] [data-testid="session-permission-tool-toggle"]');
+  await readToggle.click();
   await expect(
     dialog.getByTestId("session-permission-policy-fact"),
   ).toContainText("假设模式预览");
@@ -158,7 +164,10 @@ test("composer opens pinned modes and sends exact scoped rules and model identit
   await expect(dialog.getByText(/Deny 自动拒绝/)).toBeVisible();
   await dialog
     .getByRole("combobox", { name: "审查模型", exact: true })
-    .selectOption(JSON.stringify(["provider", "model-1", null]));
+    .click();
+  await dialog
+    .getByRole("option", { name: "Configured model · provider" })
+    .click();
   await dialog.getByTestId("session-permission-save").click();
   await expect(dialog.getByRole("status")).toContainText(
     "会话权限已保存并生效",

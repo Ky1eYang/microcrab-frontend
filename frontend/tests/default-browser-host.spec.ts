@@ -106,7 +106,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           ...nativeSnapshot.session,
           id,
           project_id: options.restoreNative ? "native-project" : null,
-          host_flavor: options.restoreNative ? undefined : "browser_sandbox",
+          host_flavor: options.restoreNative ? undefined : ("browser_sandbox" as const),
         },
         messages: [],
         operations: [],

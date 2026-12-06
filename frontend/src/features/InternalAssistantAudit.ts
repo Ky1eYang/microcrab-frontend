@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { t } from "../i18n";
 import { useApp } from "../state";
 import type { Transcript } from "../client/types";
 import {
@@ -130,9 +131,9 @@ export function useInternalAssistantAudit(
             reversed.find((row) => row.completion === "failed") ??
             reversed[0];
           const text = attempt.response_omitted
-            ? "返回内容超出列表预算，请在请求信息中查看。"
+            ? t("requestAudit.internal.omittedBudget")
             : attempt.response == null
-              ? "尚无模型返回证据。"
+              ? t("requestAudit.internal.noResponse")
               : typeof attempt.response === "string"
                 ? attempt.response
                 : JSON.stringify(attempt.response, null, 2);
@@ -196,7 +197,7 @@ export function useInternalAssistantAudit(
             blocks: mergeEvidence(
               retained?.blocks ?? [],
               updated,
-              (row) => row.payload.auditIdentity,
+              (row) => row.payload.auditIdentity ?? row.id,
             ),
             timeline: mergeEvidence(retained?.timeline ?? [], timeline, (row) =>
               JSON.stringify([
@@ -236,13 +237,17 @@ export function useInternalAssistantAudit(
                 },
           );
           if (isAncestryBudgetError(failure)) {
-            setError("正在后台验证历史检查点链，稍后自动重试…");
+            setError(t("requestAudit.verifyingCheckpoints"));
             requested = null;
             setTimeout(() => {
               if (active && !running) void read();
             }, 1500);
           } else {
-            setError(`内部助手审计读取失败：${String(failure)}`);
+            setError(
+              t("requestAudit.internal.readFailed", {
+                reason: String(failure),
+              }),
+            );
           }
         }
       } finally {
@@ -318,11 +323,11 @@ export function orderTrajectoryBlocks(
       (a.startedMs != null && b.startedMs != null
         ? a.startedMs - b.startedMs
         : 0) ||
-      a.payload.auditEpoch - b.payload.auditEpoch ||
+      (a.payload.auditEpoch ?? 0) - (b.payload.auditEpoch ?? 0) ||
       (a.payload.auditSequence ?? 0) - (b.payload.auditSequence ?? 0),
   );
   for (const helper of sorted) {
-    const epoch = helper.payload.auditEpoch;
+    const epoch = helper.payload.auditEpoch ?? 0;
     const time = helper.startedMs;
     const sequence = helper.payload.auditSequence;
     let index = anchors.findIndex(

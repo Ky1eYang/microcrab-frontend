@@ -36,8 +36,9 @@ function publicationCopy(block: Block): Block {
 }
 function update(current: Block, next: Block) {
   const replacement = publicationCopy(next);
+  const record = current as unknown as Record<string, unknown>;
   for (const key of Object.keys(current))
-    if (!Object.hasOwn(replacement, key)) delete current[key];
+    if (!Object.hasOwn(replacement, key)) delete record[key];
   Object.assign(current, replacement);
 }
 function definition(

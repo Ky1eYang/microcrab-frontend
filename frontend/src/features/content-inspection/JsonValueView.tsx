@@ -7,10 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { t, type ResolvedLocale } from "../../i18n";
+import { SegmentedControl } from "../../ui/SegmentedControl";
 import { Icon } from "../shared";
 import { CodeText } from "./CodeText";
 import { formatJson, RICH_TEXT_LIMIT } from "./format";
-import { ObjectInspector, type InspectorCopy } from "./ObjectInspector";
+import { MAX_OPEN_DESCENDANTS, ObjectInspector, type InspectorCopy } from "./ObjectInspector";
 import {
   copyJsonNode,
   readerText,
@@ -32,23 +33,15 @@ export function JsonViewModes({
   locale?: ResolvedLocale;
 }) {
   return (
-    <div
-      className="json-view-modes"
-      role="group"
-      aria-label={t("objectInspector.presentation", undefined, locale)}
-    >
-      {(["text", "tree"] as const).map((option) => (
-        <button
-          key={option}
-          type="button"
-          className="json-control"
-          aria-pressed={mode === option}
-          onClick={() => onChange(option)}
-        >
-          {t(`objectInspector.${option}`, undefined, locale)}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl<JsonViewMode>
+      label={t("objectInspector.presentation", undefined, locale)}
+      value={mode}
+      onChange={onChange}
+      options={(["text", "tree"] as const).map((value) => ({
+        value,
+        label: t(`objectInspector.${value}`, undefined, locale),
+      }))}
+    />
   );
 }
 
@@ -65,6 +58,8 @@ type Props = {
   className?: string;
   renderText?: () => ReactNode;
   mode?: JsonViewMode;
+  initialMode?: JsonViewMode;
+  allowExpandAll?: boolean;
   hideRootCopy?: boolean;
   hideModes?: boolean;
 };
@@ -81,6 +76,7 @@ function ScopedJsonValueView({
   source,
   exactSource = source,
   mode,
+  initialMode = "text",
   hideModes,
   ...props
 }: Props) {
@@ -96,7 +92,7 @@ function ScopedJsonValueView({
         : exactSource,
     [display, exactKind, exactValue],
   );
-  const [localMode, setMode] = useState<JsonViewMode>("text");
+  const [localMode, setMode] = useState(initialMode);
   const effectiveMode = mode ?? localMode;
   const [bound, setBound] = useState({ display, exact, revision: 0 });
   if (bound.display !== display || bound.exact !== exact)
@@ -137,6 +133,7 @@ function SourceView({
   renderText,
   matchProjectedNodes,
   displayString,
+  allowExpandAll,
   locale,
 }: Omit<Props, "mode"> & {
   mode: JsonViewMode;
@@ -270,6 +267,8 @@ function SourceView({
             copy={copy}
             copied={feedback?.success ? feedback.id : undefined}
             open={branches ?? [result.document.root.start]}
+            expandAll={allowExpandAll ? setBranches : undefined}
+            isCurrent={() => current.current?.() !== false}
             toggle={(id) =>
               setBranches((open) => {
                 const rootId = result.document.root.start;
@@ -279,7 +278,7 @@ function SourceView({
                   : [
                       ...previous
                         .filter((openId) => openId !== rootId)
-                        .slice(-7),
+                        .slice(1 - MAX_OPEN_DESCENDANTS),
                       id,
                       ...(id !== rootId && previous.includes(rootId)
                         ? [rootId]

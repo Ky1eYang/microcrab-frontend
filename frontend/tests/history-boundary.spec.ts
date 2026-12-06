@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { NativeMessage, NativeSnapshot } from "../src/client/types";
-import { connectHostUI } from "./host-fixture";
 import { nativeBackend } from "./native-fixture";
-import { CLIENT_TOOL_DEFINITIONS } from "../src/client/client-tools";
 
 function rounds(
   start: number,
@@ -72,92 +70,33 @@ function earlier(page: import("@playwright/test").Page) {
     });
 }
 
-test("a stale boundary re-subscribes and pages only the newly selected lineage", async ({
+test("a stale conversation boundary ends the gesture and retains the selected history", async ({
   page,
 }) => {
-  const backend = await nativeBackend(page, {
-    clientTools: {
-      role: "executor",
-      lease_id: "history-lease",
-      catalog_digest: "history-catalog",
-      definitions: CLIENT_TOOL_DEFINITIONS,
-      pending: [],
-      calls: [],
-    },
-  });
+  const backend = await nativeBackend(page);
   const snapshot = backend.snapshot();
   select(snapshot, 2, 2, "old", "old");
   const requests: Record<string, unknown>[] = [];
   backend.handleBlocks((params) => {
     requests.push(params);
-    if (requests.length === 1) {
-      select(snapshot, 1, 2, "new", "new");
-      return stale();
-    }
-    return {
-      items: rounds(0, 1, "new"),
-      truncated: false,
-      next_cursor: null,
-      history_view: {
-        ...snapshot.history_view,
-        start_cursor: 0,
-        end_cursor: 2,
-      },
-    };
+    select(snapshot, 1, 2, "new", "new");
+    return stale();
   });
   await page.goto("/#session/s1");
-  await expect
-    .poll(
-      () =>
-        backend.commands.filter(
-          (command) => command.method === "client_tools.bind",
-        ).length,
-    )
-    .toBe(1);
-  await connectHostUI(page);
-  const binds = backend.commands.filter(
-    (command) => command.method === "client_tools.bind",
-  ).length;
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
   await editor.fill("Keep this draft");
-  const subscriptions = backend.sessionSockets.length;
-  const runtimeOpens = backend.requests.filter(
-    (request) => request.path.endsWith("/runtime") && request.method === "PUT",
-  ).length;
   await earlier(page).click();
-  await expect(
-    page
-      .locator("#conversation-transcript")
-      .getByText("new question 0", { exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".toast-body")).toContainText("The selected history no longer contains this page boundary");
+  const transcript = page.locator("#conversation-transcript");
+  await expect(transcript.getByText("old question 2", { exact: true })).toBeVisible();
+  await expect(transcript.getByText("new question 0", { exact: true })).toHaveCount(0);
   await expect(editor).toHaveValue("Keep this draft");
-  // The replacement subscription closes the old socket and therefore must
-  // acquire its own executor lease, without reopening the runtime.
-  expect(
-    backend.commands.filter(
-      (command) => command.method === "client_tools.bind",
-    ),
-  ).toHaveLength(binds + 1);
-  expect(
-    backend.requests.filter(
-      (request) =>
-        request.path.endsWith("/runtime") && request.method === "PUT",
-    ),
-  ).toHaveLength(runtimeOpens);
-  await expect(
-    page
-      .locator("#conversation-transcript")
-      .getByText("old question 2", { exact: true }),
-  ).toHaveCount(0);
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(1);
   expect(requests[0].lineage).toBe("old");
-  expect(requests[1].lineage).toBe("new");
-  expect(requests[1].before_message_id).toBe("new-u-1");
-  expect(backend.sessionSockets).toHaveLength(subscriptions + 1);
-  await expect(page.locator(".toast-body")).toHaveCount(0);
+  expect(backend.sessionSockets).toHaveLength(1);
 });
 
-test("append reconciliation retains loaded pages and retries from their first boundary", async ({
+test("a failed earlier read retains the loaded prefix for an explicit retry", async ({
   page,
 }) => {
   const backend = await nativeBackend(page);
@@ -166,10 +105,7 @@ test("append reconciliation retains loaded pages and retries from their first bo
   const requests: Record<string, unknown>[] = [];
   backend.handleBlocks((params) => {
     requests.push(params);
-    if (requests.length === 2) {
-      select(snapshot, 5, 2);
-      return stale();
-    }
+    if (requests.length === 2) return stale();
     const start = requests.length === 1 ? 2 : 0;
     return {
       items: rounds(start, 2),
@@ -183,25 +119,24 @@ test("append reconciliation retains loaded pages and retries from their first bo
     };
   });
   await page.goto("/#session/s1");
+  const transcript = page.locator("#conversation-transcript");
+  const reveal = transcript.locator(".transcript-history-fold-btn");
   await earlier(page).click();
-  await expect(
-    page
-      .locator("#conversation-transcript")
-      .getByText("main question 2", { exact: true }),
-  ).toBeVisible();
+  await expect(transcript.getByText("main question 3", { exact: true })).toHaveCount(1);
+  await expect(transcript.getByText("main question 2", { exact: true })).toHaveCount(0);
+  await reveal.click();
+  await expect(transcript.getByText("main question 2", { exact: true })).toHaveCount(1);
+  expect(requests).toHaveLength(1);
   await earlier(page).click();
-  await expect(
-    page
-      .locator("#conversation-transcript")
-      .getByText("main question 0", { exact: true }),
-  ).toBeVisible();
-  await expect(page.locator("#conversation-transcript .user-turn")).toHaveCount(
-    7,
-  );
+  await expect(page.locator(".toast-body")).toContainText("The selected history no longer contains this page boundary");
+  expect(requests).toHaveLength(2);
+  await earlier(page).click();
+  await expect(transcript.getByText("main question 1", { exact: true })).toHaveCount(1);
+  await expect(transcript.getByText("main question 0", { exact: true })).toHaveCount(0);
   expect(requests).toHaveLength(3);
+  expect(requests[2]).toEqual(requests[1]);
   expect(requests[2].before_message_id).toBe("main-u-2");
   expect(requests[2].lineage).toBe("selected");
-  await expect(page.locator(".toast-body")).toHaveCount(0);
 });
 
 test("persistent stale boundaries stop after one refresh and retain localized feedback", async ({
@@ -215,10 +150,12 @@ test("persistent stale boundaries stop after one refresh and retain localized fe
     return stale();
   });
   await page.goto("/#session/s1");
-  await earlier(page).click();
+  await page.getByRole("tab", { name: "轨迹", exact: true }).click();
+  await page.getByTestId("trajectory-load-older").click();
   await expect(page.locator(".toast-body")).toContainText("历史位置仍在变化");
   expect(requests).toBe(2);
   expect(backend.sessionSockets).toHaveLength(2);
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
   await expect(
     page
       .locator("#conversation-transcript")

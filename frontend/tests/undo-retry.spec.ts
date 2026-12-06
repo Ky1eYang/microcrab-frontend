@@ -227,6 +227,7 @@ for (const outcome of [
           direction: "undo",
           message_id: "older-user",
           expected_checkpoint_id: "head-before-undo",
+          operation_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
         },
         session: "s1",
       },
@@ -679,6 +680,7 @@ for (const timing of ["before-response", "during-publication"] as const) {
           direction: "undo",
           message_id: "older-user",
           expected_checkpoint_id: "head-before-undo",
+          operation_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
         },
       },
     ]);

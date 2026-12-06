@@ -20,6 +20,10 @@ export function decodeFrame(data: unknown): DecodedFrame {
           ? "WebSocket frame exceeds the byte budget"
           : "Expected a JSON text WebSocket frame",
     };
+  return parseFrame(data);
+}
+
+export function parseFrame(data: string): DecodedFrame {
   try {
     const frame: unknown = JSON.parse(data);
     if (!frame || typeof frame !== "object" || Array.isArray(frame))

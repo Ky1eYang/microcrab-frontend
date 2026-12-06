@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { AgentInfo } from "../../client/types";
 import { t } from "../../i18n";
-import { GlyphIcon } from "../shared";
+import { GlyphIcon, agentLabel } from "../shared";
 
 export function AgentModeMenu({
   agents,
@@ -31,7 +31,7 @@ export function AgentModeMenu({
   );
   const query = agentFilter.trim().toLowerCase();
   const candidates = allCandidates.filter((item) =>
-    item.name.toLowerCase().includes(query),
+    `${item.name} ${agentLabel(item.name)}`.toLowerCase().includes(query),
   );
   const current = (item: AgentInfo) =>
     item.name === agent &&
@@ -151,7 +151,7 @@ export function AgentModeMenu({
                 onFocus={() => setHovered(item)}
                 onClick={() => setHovered(item)}
               >
-                <span className="composer-agent-item-label">{item.name}</span>
+                <span className="composer-agent-item-label">{agentLabel(item.name)}</span>
                 <GlyphIcon name="chevron" />
               </button>
             ))}
@@ -160,12 +160,12 @@ export function AgentModeMenu({
         <div
           className="composer-mode-secondary-pane"
           role="group"
-          aria-label={selected?.name ?? t("composer.mode.menu")}
+          aria-label={selected ? agentLabel(selected.name) : t("composer.mode.menu")}
           onKeyDown={onSecondaryKeyDown}
         >
           {pinned && (
             <div className="composer-mode-heading">
-              {agent} · {t("composer.mode.pinned")}
+              {agentLabel(agent)} · {t("composer.mode.pinned")}
             </div>
           )}
           <div className="composer-mode-list" ref={secondaryListRef}>

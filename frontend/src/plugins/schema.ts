@@ -11,7 +11,7 @@ import {
 import { jsonRejection } from "./webview-document";
 import { CONTENT_FORMATS } from "../features/content-inspection/format";
 const encoder = new TextEncoder();
-export function boundedJson<T>(text: string): T {
+export function parseBoundedPluginJson<T>(text: string): T {
   if (
     typeof text !== "string" ||
     encoder.encode(text).length > LIMITS.jsonBytes
@@ -503,7 +503,7 @@ export function validateBlockTextVariant(value: unknown): asserts value is Block
       throw new Error(`invalid block text variant ${key}`);
 }
 export function result(text: string): PluginResult {
-  const r = boundedJson<PluginResult>(text);
+  const r = parseBoundedPluginJson<PluginResult>(text);
   assertJson(r);
   if (!r || r.schema_version !== 1)
     throw new Error("plugin result requires schema_version 1");
@@ -852,11 +852,11 @@ export function renderOutput(value: unknown): PluginResult {
   }
   let output: PluginRenderOutput;
   if (r.mode === "native-json") {
-    const tree = boundedJson<PluginNode | null>(r.content);
+    const tree = parseBoundedPluginJson<PluginNode | null>(r.content);
     if (tree !== null) validateTree(tree);
     output = { mode: "native-json", content: r.content, tree };
   } else {
-    const envelope = boundedJson<{ html: string; view_state?: Json }>(
+    const envelope = parseBoundedPluginJson<{ html: string; view_state?: Json }>(
       r.content,
     );
     assertJson(envelope);
@@ -881,7 +881,7 @@ export function renderOutput(value: unknown): PluginResult {
   const patch =
     r.varsPatch === undefined
       ? undefined
-      : boundedJson<Record<string, Json>>(String(r.varsPatch));
+      : parseBoundedPluginJson<Record<string, Json>>(String(r.varsPatch));
   if (
     patch !== undefined &&
     (!patch || typeof patch !== "object" || Array.isArray(patch))

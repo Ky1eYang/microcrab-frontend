@@ -638,7 +638,7 @@ test("WebSocket messages retain their opening scope through retirement and recre
     "wss://surface-network.example/socket",
     (socket) => {
       socket.onMessage((data) => socket.send(data));
-      socket.onClose((code) => closes.push(code));
+      socket.onClose((code) => closes.push(code ?? 0));
     },
   );
   const actual = await page.evaluate(async () => {

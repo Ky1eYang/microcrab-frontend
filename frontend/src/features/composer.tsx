@@ -21,6 +21,7 @@ import { activeSession, useAppDispatch, useAppSelector } from "../state";
 import { parseSlash } from "../state/composer-draft";
 import { hostReadiness } from "../state/host-readiness";
 import { selectedModel } from "../state/model";
+import { agentLabel } from "./shared";
 import { t } from "../i18n";
 const tr = t;
 import {
@@ -35,6 +36,32 @@ import {
 } from "./shared";
 
 const SLASH_QUERY = /^\/([^\s]*)$/;
+
+function resizeInput(element: HTMLTextAreaElement) {
+  // Collapsing the focused textarea on every keystroke makes the browser
+  // scroll its caret into view inside the sticky transcript. Measure a
+  // noninteractive copy instead, and apply only the final changed height.
+  const measure = element.cloneNode(false) as HTMLTextAreaElement;
+  measure.removeAttribute("aria-label");
+  measure.removeAttribute("id");
+  measure.setAttribute("aria-hidden", "true");
+  measure.tabIndex = -1;
+  measure.value = element.value;
+  Object.assign(measure.style, {
+    position: "fixed",
+    visibility: "hidden",
+    pointerEvents: "none",
+    width: `${element.getBoundingClientRect().width}px`,
+    height: "0",
+    minHeight: "0",
+    maxHeight: "none",
+    overflow: "hidden",
+  });
+  element.parentElement?.append(measure);
+  const height = `${measure.scrollHeight}px`;
+  measure.remove();
+  if (element.style.height !== height) element.style.height = height;
+}
 
 export function Composer({
   onSubmitIntent,
@@ -83,6 +110,7 @@ export function Composer({
           "modeSelectionPending",
           "modelSelectionPending",
           "historyAvailable",
+          "travelFailure",
           "historyTruncated",
           "agents",
           "draftAgent",
@@ -97,8 +125,16 @@ export function Composer({
         ] as const
       ).every((key) => Object.is(before.state[key], after.state[key])),
   );
+  const [expandedSession, setExpandedSession] = useState<string>();
+  useEffect(() => setExpandedSession(undefined), [state.sessionId]);
   const [menu, setMenu] = useState<"plus" | "model" | "agent" | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  // Updating a controlled textarea during preedit can end the browser's composition.
+  const initialDraft = useRef(state.composer);
+  const composition = useRef<{
+    draft: string;
+    sessionId: typeof state.sessionId;
+  } | null>(null);
   const [slashCursor, setSlashCursor] = useState({
     draft: state.composer,
     index: 0,
@@ -126,6 +162,7 @@ export function Composer({
   const connected = state.connection === "ws" && !!state.authSession?.authenticated;
   const recovery = state.sessionId ? state.sessionTransportRecovery : null;
   const ready = connected && !recovery;
+  const faulted = !!state.sessionId && state.transcript.sessionStatus === "faulted";
   const host = hostReadiness(state);
   const isHostReady = host.ready;
   const isProjectOffline = !isHostReady;
@@ -147,6 +184,7 @@ export function Composer({
     state.sessionRecoveryPending;
   const inboxBlocked =
     child ||
+    faulted ||
     !ready ||
     isProjectOffline ||
     !state.sessionId ||
@@ -201,29 +239,12 @@ export function Composer({
   useLayoutEffect(() => {
     const element = input.current;
     if (!element) return;
-    // Collapsing the focused textarea on every keystroke makes the browser
-    // scroll its caret into view inside the sticky transcript. Measure a
-    // noninteractive copy instead, and apply only the final changed height.
-    const measure = element.cloneNode(false) as HTMLTextAreaElement;
-    measure.removeAttribute("aria-label");
-    measure.removeAttribute("id");
-    measure.setAttribute("aria-hidden", "true");
-    measure.tabIndex = -1;
-    measure.value = element.value;
-    Object.assign(measure.style, {
-      position: "fixed",
-      visibility: "hidden",
-      pointerEvents: "none",
-      width: `${element.getBoundingClientRect().width}px`,
-      height: "0",
-      minHeight: "0",
-      maxHeight: "none",
-      overflow: "hidden",
-    });
-    element.parentElement?.append(measure);
-    const height = `${measure.scrollHeight}px`;
-    measure.remove();
-    if (element.style.height !== height) element.style.height = height;
+    const active = composition.current;
+    if (!active || active.sessionId !== state.sessionId || active.draft !== draft) {
+      composition.current = null;
+      if (element.value !== draft) element.value = draft;
+    }
+    resizeInput(element);
   }, [draft, state.sessionId]);
   const submit = (steer = false) => {
     if (isProjectOffline) {
@@ -237,6 +258,7 @@ export function Composer({
     if (
       !ready ||
       child ||
+      faulted ||
       state.isCreatingSession ||
       state.historyMutationPending ||
       state.retryPending ||
@@ -434,8 +456,34 @@ export function Composer({
         activeId={slashVisible ? activeSlashId : undefined}
       />
     ) : null;
+  const canExpand = !!state.sessionId && !child;
+  const expanded = canExpand && expandedSession === state.sessionId;
+  const modelLabel = model?.name ?? currentModelId ?? t("composer.pickModel");
+  const modelTitle = session?.pendingModelChange
+    ? t("composer.model.pending", {
+        configured: model?.name ?? currentModelId ?? "",
+        active: [
+          session.turnModelSelection?.provider_id ??
+            session.appliedModelSelection?.provider_id,
+          session.turnModelSelection?.model ??
+            session.appliedModelSelection?.model,
+        ].filter(Boolean).join("/"),
+      })
+    : session?.outputTokenBudget
+      ? [
+          modelLabel,
+          t("composer.model.outputBudget", {
+            configured: session.outputTokenBudget.configured,
+            effective: session.outputTokenBudget.effective,
+          }),
+          session.outputTokenBudget.cap_source
+            ? t(`composer.model.outputCap.${session.outputTokenBudget.cap_source}`)
+            : undefined,
+        ].filter(Boolean).join(" · ")
+      : modelLabel;
   return (
     <ComposerSurface
+      expanded={expanded}
       menu={
         <>
           {actionMenu}
@@ -565,8 +613,42 @@ export function Composer({
           }
         />
       )}
+      {!child && state.sessionId && state.travelFailure && (
+        <ExpandableNotice
+          className="composer-offline-banner"
+          tone="warn"
+          role="status"
+          data-testid="travel-failure-notice"
+          text={t("conversation.travelFailureNotice", {
+            turn: state.travelFailure.failed_invocation.turn_id,
+            round: state.travelFailure.failed_invocation.round_id,
+            tool: state.travelFailure.failed_invocation.tool_name,
+            reason: state.travelFailure.failure_message,
+          })}
+        />
+      )}
       {!child &&
         state.sessionId &&
+        faulted && (
+          <ExpandableNotice
+            className="composer-offline-banner"
+            role="status"
+            text={t("sessionRecovery.faulted")}
+            action={
+              <button
+                type="button"
+                className="composer-offline-reconnect-btn"
+                disabled={!ready || !isHostReady || busy || session?.archived}
+                onClick={() => dispatch({ type: "ReopenFaultedSession" })}
+              >
+                {t("sessionRecovery.reopen")}
+              </button>
+            }
+          />
+        )}
+      {!child &&
+        state.sessionId &&
+        !faulted &&
         (state.agentInitRetryRequired ||
           state.autoCompactionRetryAvailable ||
           state.sessionRecoveryUnknown) && (
@@ -627,6 +709,19 @@ export function Composer({
         images={state.composerImages}
         onRemove={(id) => dispatch({ type: "RemoveComposerImage", value: id })}
       />
+      <div className="composer-editor">
+      {canExpand && (
+        <button
+          type="button"
+          className="composer-expand-btn"
+          aria-pressed={expanded}
+          aria-label={t(expanded ? "composer.collapse" : "composer.expand")}
+          title={t(expanded ? "composer.collapse" : "composer.expand")}
+          onClick={() => setExpandedSession(expanded ? undefined : state.sessionId ?? undefined)}
+        >
+          <Icon name={expanded ? "collapse-corners" : "expand-corners"} size={14} />
+        </button>
+      )}
       <textarea
         ref={input}
         className="home-composer-textarea"
@@ -637,7 +732,7 @@ export function Composer({
             : offlineDraftHint ??
               (busy ? t("composer.inbox.busyPlaceholder") : tr("composer.placeholder"))
         }
-        value={draft}
+        defaultValue={initialDraft.current}
         disabled={
           child || !connected || (isProjectOffline && !offlineDraft) ||
           (state.isCreatingSession && !recovery)
@@ -661,7 +756,8 @@ export function Composer({
             const element = event.currentTarget,
               start = element.selectionStart,
               end = element.selectionEnd;
-            const value = draft.slice(0, start) + pasted + draft.slice(end);
+            const value =
+              element.value.slice(0, start) + pasted + element.value.slice(end);
             dispatch({ type: "SetComposer", value });
             requestAnimationFrame(() => {
               if (element.isConnected && element.value === value)
@@ -673,11 +769,34 @@ export function Composer({
           }
           dispatch({ type: "PasteComposerImages", files });
         }}
-        onChange={(e) =>
-          dispatch({ type: "SetComposer", value: e.target.value })
-        }
+        onCompositionStart={() => {
+          composition.current = { draft, sessionId: state.sessionId };
+        }}
+        onCompositionEnd={(event) => {
+          if (!composition.current) return;
+          composition.current = null;
+          const element = event.currentTarget;
+          if (element.value === draft) resizeInput(element);
+          else dispatch({ type: "SetComposer", value: element.value });
+        }}
+        onChange={(event) => {
+          const element = event.currentTarget;
+          if (
+            composition.current ||
+            (event.nativeEvent as InputEvent).isComposing
+          ) {
+            resizeInput(element);
+            return;
+          }
+          if (element.value !== draft)
+            dispatch({ type: "SetComposer", value: element.value });
+        }}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
+          if (
+            composition.current ||
+            e.nativeEvent.isComposing ||
+            e.nativeEvent.keyCode === 229
+          )
             return;
           if (slashVisible && e.key === "Escape") {
             e.preventDefault();
@@ -727,6 +846,7 @@ export function Composer({
           }
         }}
       />
+      </div>
       <div className="composer-bottom-bar home-composer-bottom-bar">
         <div className="composer-left-actions composer-bar-left">
           <div className="composer-plus-wrap">
@@ -811,6 +931,7 @@ export function Composer({
               aria-busy={state.modeSelectionPending || undefined}
               disabled={
                 child ||
+                faulted ||
                 !ready ||
                 state.isCreatingSession ||
                 (!!state.sessionId && !has("session.set_mode")) ||
@@ -824,7 +945,7 @@ export function Composer({
               }}
             >
               <span className="model-pill-name">
-                {state.draftAgent || t("composer.agent.pick")}
+                {state.draftAgent ? agentLabel(state.draftAgent) : t("composer.agent.pick")}
                 {state.draftMode ? ` · ${state.draftMode}` : ""}
               </span>
               <GlyphIcon
@@ -838,21 +959,7 @@ export function Composer({
             <button
               className={`composer-pill composer-model-pill${menu === "model" ? " active" : ""}`}
               data-testid="composer-model-pill"
-              title={
-                session?.pendingModelChange
-                  ? t("composer.model.pending", {
-                      configured: model?.name ?? currentModelId ?? "",
-                      active: [
-                        session.turnModelSelection?.provider_id ??
-                          session.appliedModelSelection?.provider_id,
-                        session.turnModelSelection?.model ??
-                          session.appliedModelSelection?.model,
-                      ]
-                        .filter(Boolean)
-                        .join("/"),
-                    })
-                  : (model?.name ?? currentModelId ?? t("composer.pickModel"))
-              }
+              title={modelTitle}
               type="button"
               aria-haspopup="menu"
               aria-expanded={menu === "model"}
@@ -875,21 +982,6 @@ export function Composer({
               </span>
               <span
                 className="model-pill-name"
-                title={
-                  session?.pendingModelChange
-                    ? t("composer.model.pending", {
-                        configured: model?.name ?? currentModelId ?? "",
-                        active: [
-                          session.turnModelSelection?.provider_id ??
-                            session.appliedModelSelection?.provider_id,
-                          session.turnModelSelection?.model ??
-                            session.appliedModelSelection?.model,
-                        ]
-                          .filter(Boolean)
-                          .join("/"),
-                      })
-                    : (model?.name ?? currentModelId ?? t("composer.pickModel"))
-                }
               >
                 {model?.name ?? currentModelId ?? t("composer.pickModel")}
               </span>
@@ -979,6 +1071,7 @@ export function Composer({
               type="button"
               disabled={
                 child ||
+                faulted ||
                 !ready ||
                 isProjectOffline ||
                 (!draft.trim() && !state.composerImages.length) ||
