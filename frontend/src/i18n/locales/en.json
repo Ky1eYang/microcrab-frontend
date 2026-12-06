@@ -209,6 +209,7 @@
   "citation.open": "Open cited file: {path} (current bytes, up to 8 MiB)",
   "citation.cancel": "Cancel file read",
   "citation.download": "Download image",
+  "citation.downloadFile": "Download file",
   "citation.failed": "The cited file could not be read.",
   "composer.inputSubmitting": "Submitting input…",
   "composer.inputWaiting": "Input received; waiting to enter the conversation.",

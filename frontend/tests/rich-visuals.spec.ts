@@ -159,12 +159,13 @@ test("Mermaid renders bidirectional edges in the architecture flowchart", async 
   await expect(preview.locator("svg path[marker-start][marker-end]")).toHaveCount(6);
 });
 
-test("generic and streaming Markdown do not request visual engines/fonts; incomplete fence stays raw", async ({
+test("generic Markdown stays raw; streaming renders closed fences immediately without remounting and defers math", async ({
   page,
 }) => {
   const requests: string[] = [];
   page.on("request", (request) => requests.push(request.url()));
-  const text = fence("mermaid", "flowchart TD\nA-->B") + "\n\n$E=mc^2$";
+  const closedDiagram = fence("mermaid", "flowchart TD\nA-->B");
+  const text = closedDiagram + "\n\n$E=mc^2$";
   await mount(page, text, null);
   await expect(page.getByTestId("code-block")).toBeVisible();
   expect(
@@ -172,21 +173,45 @@ test("generic and streaming Markdown do not request visual engines/fonts; incomp
       /MermaidBlock|EChartsBlock|math-engine|katex|mermaid\/|\.woff/.test(url),
     ),
   ).toEqual([]);
-  await update(page, { rich: { streaming: true } });
+
+  // Unclosed fence during streaming stays raw without loading Mermaid or math.
+  await update(page, {
+    text: "```mermaid\nflowchart TD\nA-->B",
+    rich: { streaming: true },
+  });
   await expect(page.getByTestId("mermaid-preview")).toHaveCount(0);
   expect(
     requests.filter((url) => /MermaidBlock|math-engine|\.woff/.test(url)),
   ).toEqual([]);
-  await update(page, {
-    text: "```mermaid\nflowchart TD\nA-->B",
-    rich: { streaming: false },
-  });
-  await expect(page.getByTestId("mermaid-preview")).toHaveCount(0);
-  expect(requests.filter((url) => /MermaidBlock/.test(url))).toEqual([]);
-  await update(page, { text });
+
+  // Closing the fence renders Mermaid immediately during streaming, while math stays deferred.
+  await update(page, { text, rich: { streaming: true } });
   await expect(page.getByTestId("mermaid-preview")).toBeVisible({
     timeout: 30000,
   });
+  await expect(page.getByTestId("math-preview")).toHaveCount(0);
+  expect(requests.some((url) => /math-engine/.test(url))).toBe(false);
+
+  // Appending trailing streaming prose preserves the rendered Mermaid SVG element without remounting.
+  await page.evaluate(() => {
+    (window as any).__mermaidSvg = document.querySelector(
+      '[data-testid="mermaid-preview"] svg',
+    );
+  });
+  await update(page, {
+    text: text + "\n\nMore streaming prose...",
+    rich: { streaming: true },
+  });
+  expect(
+    await page.evaluate(
+      () =>
+        document.querySelector('[data-testid="mermaid-preview"] svg') ===
+        (window as any).__mermaidSvg,
+    ),
+  ).toBe(true);
+
+  // Finalizing the stream enables math rendering.
+  await update(page, { text, rich: { streaming: false } });
   await expect(page.getByTestId("math-preview")).toBeVisible();
   expect(requests.some((url) => /math-engine/.test(url))).toBe(true);
 });

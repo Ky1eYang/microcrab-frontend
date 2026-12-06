@@ -110,6 +110,11 @@
   gap: var(--sp-1);
   flex: 0 0 auto;
 }
+.content-dialog-actions a.settings-close-btn {
+  text-decoration: none;
+  min-width: 28px;
+  min-height: 28px;
+}
 .content-dialog[data-maximized="true"] {
   width: calc(100vw - var(--sp-4));
   height: calc(100dvh - var(--sp-4));

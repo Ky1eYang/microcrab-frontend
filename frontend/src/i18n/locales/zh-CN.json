@@ -209,6 +209,7 @@
   "citation.open": "打开引用文件：{path}（当前内容，上限 8 MiB）",
   "citation.cancel": "取消文件读取",
   "citation.download": "下载图片",
+  "citation.downloadFile": "下载文件",
   "citation.failed": "无法读取引用文件。",
   "composer.inputSubmitting": "正在提交输入…",
   "composer.inputWaiting": "输入已接收，等待进入对话。",

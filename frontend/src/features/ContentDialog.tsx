@@ -27,12 +27,14 @@ export function ContentDialog({
   onClose,
   layout = "content",
   maximizable = false,
+  headerActions,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   layout?: "content" | "workspace";
   maximizable?: boolean;
+  headerActions?: ReactNode;
 }) {
   const [maximized, setMaximized] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -114,6 +116,7 @@ export function ContentDialog({
           <header className="content-dialog-head">
             <h2 id={headingId}>{title}</h2>
             <div className="content-dialog-actions">
+              {headerActions}
               {maximizable && (
                 <button
                   type="button"

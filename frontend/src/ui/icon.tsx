@@ -21,6 +21,14 @@ const shapes = new Map<string, ReactNode>([
     "save",
     <path d="M4 3h13l4 4v14H3V3h1ZM7 3v6h10V3M7 21v-8h10v8" />,
   ],
+  [
+    "download",
+    <>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </>,
+  ],
   ["maximize", <path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5" />],
   [
     "expand-corners",
