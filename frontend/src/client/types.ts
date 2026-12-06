@@ -1,5 +1,5 @@
 import type { NativeWireError } from "./failure";
-import type { ResolvedTheme, ThemePreference } from "./theme";
+import type { AccentPreset, ResolvedTheme, ThemePreference } from "./theme";
 import type { LocalePreference, ResolvedLocale } from "../i18n/locale";
 import type { BrowserAuthSession } from "./auth";
 import type { Question } from "./client-tools";
@@ -1601,6 +1601,7 @@ export type AppAction =
   | { type: "Checkpoint" }
   | { type: "ToggleTheme" }
   | { type: "SetTheme"; value: ThemePreference | string }
+  | { type: "SetAccent"; value: AccentPreset | string }
   | { type: "ToggleRail" }
   | { type: "FitPluginRail" }
   | { type: "ToggleRightRail" }
@@ -1775,6 +1776,7 @@ export interface AppState {
   menuSession: string | null;
   theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
+  accent: AccentPreset;
   locale: LocalePreference;
   resolvedLocale: ResolvedLocale;
   compactInflight: boolean;

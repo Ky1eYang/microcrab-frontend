@@ -14,7 +14,11 @@ import { t } from "../i18n";
 import { createTranscript } from "../client/projector";
 import { resolveApiBase } from "../client/api";
 import * as storage from "../client/storage";
-import { normalizeThemePreference, resolveTheme } from "../client/theme";
+import {
+  normalizeAccentPreset,
+  normalizeThemePreference,
+  resolveTheme,
+} from "../client/theme";
 import { normalizeLocalePreference, syncLocaleFromPreference } from "../i18n";
 export function initialState(): AppState {
   return {
@@ -44,6 +48,7 @@ export function initialState(): AppState {
     resolvedTheme: resolveTheme(
       normalizeThemePreference(storage.preference("theme")),
     ),
+    accent: normalizeAccentPreset(storage.preference("accent")),
     locale: normalizeLocalePreference(storage.preference("locale", "zh-CN")),
     resolvedLocale: (() => {
       const preference = normalizeLocalePreference(

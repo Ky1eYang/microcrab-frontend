@@ -172,7 +172,7 @@
 .sb-card {
   background-color: var(--dash-card);
   border: 1px solid var(--dash-line);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
@@ -183,7 +183,7 @@
 .sb-terminal-box {
   background-color: var(--dash-terminal);
   border: 1px solid var(--dash-line);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
 }
 
 /* One container per area: boxes nested in a card become plain columns
@@ -220,7 +220,7 @@
   justify-content: center;
   gap: 6px;
   padding: 7px 14px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
@@ -291,7 +291,7 @@
   display: inline-flex;
   background-color: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 2px;
 }
 
@@ -301,7 +301,7 @@
   border: none;
   background: transparent;
   color: var(--text-2);
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -320,7 +320,7 @@
 .sb-input {
   background-color: var(--dash-terminal);
   border: 1px solid var(--dash-line);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 7px 12px;
   font-size: 13.5px;
   color: var(--text);
@@ -335,7 +335,7 @@
 .sb-select {
   background-color: var(--dash-terminal);
   border: 1px solid var(--dash-line);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 7px 12px;
   font-size: 13.5px;
   color: var(--text);
@@ -385,7 +385,7 @@ dialog.sb-native-dialog::backdrop {
 .sb-modal-box {
   background-color: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   width: 100%;
   overflow: hidden;
   box-shadow: var(--shadow-modal);
@@ -414,7 +414,7 @@ dialog.sb-native-dialog::backdrop {
   font-size: 14px;
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 
 .sb-modal-close:hover {
@@ -450,7 +450,7 @@ dialog.sb-native-dialog::backdrop {
   align-items: center;
   gap: 8px;
   padding: 9px 14px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background-color: color-mix(in srgb, var(--success) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
   color: var(--success);
@@ -608,10 +608,10 @@ dialog.sb-native-dialog::backdrop {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.sb-dash .rounded { border-radius: 4px; }
-.sb-dash .rounded-md { border-radius: 6px; }
-.sb-dash .rounded-lg { border-radius: 8px; }
-.sb-dash .rounded-full { border-radius: 999px; }
+.sb-dash .rounded { border-radius: var(--r-sm); }
+.sb-dash .rounded-md { border-radius: var(--r-md); }
+.sb-dash .rounded-lg { border-radius: var(--r-md); }
+.sb-dash .rounded-full { border-radius: var(--r-full); }
 .sb-dash .border { border: 1px solid var(--border); }
 .sb-dash .border-2 { border-width: 2px; border-style: solid; }
 .sb-dash .border-b { border-bottom: 1px solid var(--border); }
@@ -766,7 +766,7 @@ dialog.sb-native-dialog::backdrop {
   padding: 12px 14px;
   background-color: var(--dash-card);
   border: 1px solid var(--dash-line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
 }
 
 .sb-search-wrap {
@@ -804,7 +804,7 @@ dialog.sb-native-dialog::backdrop {
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--dash-muted);
   cursor: pointer;
@@ -822,7 +822,7 @@ dialog.sb-native-dialog::backdrop {
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background-color: var(--bg-subtle);
   border: 1px solid var(--dash-line);
 }
@@ -833,7 +833,7 @@ dialog.sb-native-dialog::backdrop {
   gap: 6px;
   padding: 5px 11px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--dash-muted);
   font-size: 13px;
@@ -878,7 +878,7 @@ dialog.sb-native-dialog::backdrop {
   justify-content: center;
   text-align: center;
   padding: 44px 24px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   border: 1px dashed var(--border-strong);
   background-color: color-mix(in srgb, var(--surface) 65%, transparent);
 }
@@ -956,7 +956,7 @@ dialog.sb-native-dialog::backdrop {
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   font-size: 12.5px;
   background-color: var(--bg-muted);
   border: 1px solid var(--dash-line);
@@ -1030,7 +1030,7 @@ dialog.sb-native-dialog::backdrop {
 .sb-lib-icon-badge {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   flex-shrink: 0;
   display: flex;
   align-items: center;

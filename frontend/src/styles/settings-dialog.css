@@ -20,7 +20,7 @@
 }
 
 .user-settings-dialog .settings-nav-item[data-active="true"] {
-  border-inline-start-color: var(--ink);
+  border-inline-start-color: var(--accent);
 }
 
 .user-settings-dialog .settings-header {
@@ -120,7 +120,38 @@
 
 .user-settings-dialog :is(.mc-seg-btn, .preset-btn, .mc-state-btn) {
   min-block-size: 28px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
+}
+
+.accent-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accent-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.accent-swatch-cobalt {
+  background: var(--swatch-cobalt);
+}
+
+.accent-swatch-terracotta {
+  background: var(--swatch-terracotta);
+}
+
+.accent-swatch-pine {
+  background: var(--swatch-pine);
+}
+
+.accent-swatch-monochrome {
+  background: var(--swatch-monochrome);
 }
 
 .user-settings-dialog .mc-seg-btn[aria-pressed="true"] {

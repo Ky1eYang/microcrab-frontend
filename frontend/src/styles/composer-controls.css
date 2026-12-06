@@ -112,7 +112,7 @@
 .composer-agent-search {
   padding: 5px 8px;
   font-size: var(--fs-xs);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   margin-bottom: 4px;
 }
 .composer-agent-item-label {

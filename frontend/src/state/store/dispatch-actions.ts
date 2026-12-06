@@ -3,7 +3,10 @@ import { diagnosticMessage, reportDiagnostic } from "../../client/diagnostics";
 import { hostPreferenceScope } from "../../client/host-locators";
 import { isDirectUserSource } from "../../client/input-source";
 import { savePreference } from "../../client/storage";
-import { normalizeThemePreference } from "../../client/theme";
+import {
+  normalizeAccentPreset,
+  normalizeThemePreference,
+} from "../../client/theme";
 import type {
   AgentInfo,
   AppAction,
@@ -83,6 +86,7 @@ export interface SecondaryDispatchContext {
   ) => void;
   deleteRetryRequest: (sessionId: string) => void;
   applyTheme: (preference: AppState["theme"]) => void;
+  applyAccent: (preset: AppState["accent"]) => void;
   syncAccountPreferencesPatch: (patch: {
     theme?: AppState["theme"];
     locale?: AppState["locale"];
@@ -868,6 +872,12 @@ export async function handleSecondaryDispatch(
       savePreference("theme", theme);
       ctx.applyTheme(theme);
       ctx.syncAccountPreferencesPatch({ theme });
+      return { handled: true };
+    }
+    case "SetAccent": {
+      const accent = normalizeAccentPreset(action.value);
+      savePreference("accent", accent);
+      ctx.applyAccent(accent);
       return { handled: true };
     }
     case "ToggleRail":

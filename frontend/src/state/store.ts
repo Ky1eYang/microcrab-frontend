@@ -127,6 +127,7 @@ import {
 } from "../client/dashboard-route";
 import { savePreference } from "../client/storage";
 import {
+  applyAccent,
   applyTheme,
   watchSystemTheme,
 } from "../client/theme";
@@ -816,6 +817,7 @@ export class AppStore {
     if (this.started) return;
     this.started = true;
     this.applyTheme(this.state.theme);
+    this.applyAccent(this.state.accent);
     const resolvedLocale = syncLocaleFromPreference(this.state.locale);
     if (resolvedLocale !== this.state.resolvedLocale) {
       this.state = { ...this.state, resolvedLocale };
@@ -875,6 +877,10 @@ export class AppStore {
       resolvedTheme !== this.state.resolvedTheme
     )
       this.update({ theme: preference, resolvedTheme });
+  }
+  private applyAccent(preset: AppState["accent"]) {
+    const accent = applyAccent(preset);
+    if (accent !== this.state.accent) this.update({ accent });
   }
   private dashboardReturnPath: string | null = null;
   private showDashboard(destination: DashboardLocation, previousHash?: string) {
@@ -3446,6 +3452,7 @@ export class AppStore {
       deleteRetryRequest: (sessionId: string) =>
         this.inboxTurn.deleteRetryRequest(sessionId),
       applyTheme: (preference: AppState["theme"]) => this.applyTheme(preference),
+      applyAccent: (preset: AppState["accent"]) => this.applyAccent(preset),
       syncAccountPreferencesPatch: (patch: {
         theme?: AppState["theme"];
         locale?: AppState["locale"];

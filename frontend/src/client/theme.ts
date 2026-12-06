@@ -9,11 +9,28 @@
  */
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type AccentPreset = "cobalt" | "terracotta" | "pine" | "monochrome";
+
+export const ACCENT_PRESETS = [
+  "cobalt",
+  "terracotta",
+  "pine",
+  "monochrome",
+] as const;
 
 export const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 export function normalizeThemePreference(value: unknown): ThemePreference {
   return value === "light" || value === "dark" ? value : "system";
+}
+
+export function normalizeAccentPreset(value: unknown): AccentPreset {
+  return value === "cobalt" ||
+    value === "terracotta" ||
+    value === "pine" ||
+    value === "monochrome"
+    ? value
+    : "cobalt";
 }
 
 export function systemTheme(): ResolvedTheme {
@@ -37,6 +54,13 @@ export function applyTheme(preference: ThemePreference): ResolvedTheme {
   root.dataset.theme = resolved;
   root.dataset.themePref = preference;
   return resolved;
+}
+
+/** Write the accent preset attribute on <html> and return the normalized preset. */
+export function applyAccent(preset: AccentPreset): AccentPreset {
+  const normalized = normalizeAccentPreset(preset);
+  document.documentElement.dataset.accent = normalized;
+  return normalized;
 }
 
 /** Follow OS scheme changes; returns an unsubscribe function. */

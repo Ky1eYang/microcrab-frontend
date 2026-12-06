@@ -10,7 +10,7 @@ import {
 import { useApp } from "../../state";
 import { Icon } from "../shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ThemePreference } from "../../client/theme";
+import type { AccentPreset, ThemePreference } from "../../client/theme";
 import type { LocalePreference } from "../../i18n";
 import { t } from "../../i18n";
 import { trapFocus } from "../../client/viewport";
@@ -44,6 +44,44 @@ function ThemeRadioGroup({
         value: option,
         label: t(label),
         testId: `theme-option-${option}`,
+      }))}
+    />
+  );
+}
+
+const ACCENT_OPTIONS: [AccentPreset, string][] = [
+  ["cobalt", "settingsDlg.accent.cobalt"],
+  ["terracotta", "settingsDlg.accent.terracotta"],
+  ["pine", "settingsDlg.accent.pine"],
+  ["monochrome", "settingsDlg.accent.monochrome"],
+];
+
+function AccentRadioGroup({
+  value,
+  onChange,
+}: {
+  value: AccentPreset;
+  onChange: (value: AccentPreset) => void;
+}) {
+  return (
+    <SegmentedControl
+      label={t("settingsDlg.accentColor")}
+      testId="accent-options"
+      className="accent-segmented-control"
+      value={value}
+      onChange={onChange}
+      options={ACCENT_OPTIONS.map(([option, label]) => ({
+        value: option,
+        testId: `accent-option-${option}`,
+        label: (
+          <span className="accent-option-label">
+            <span
+              className={`accent-swatch accent-swatch-${option}`}
+              aria-hidden="true"
+            />
+            <span>{t(label)}</span>
+          </span>
+        ),
       }))}
     />
   );
@@ -662,6 +700,15 @@ export function SettingsDialog() {
                       <ThemeRadioGroup
                         value={state.theme}
                         onChange={(theme) => emit("SetTheme", theme)}
+                      />
+                    </Row>
+                    <Row
+                      label={t("settingsDlg.accentColor")}
+                      sub={t("settingsDlg.accentSub")}
+                    >
+                      <AccentRadioGroup
+                        value={state.accent}
+                        onChange={(accent) => emit("SetAccent", accent)}
                       />
                     </Row>
                     <Row

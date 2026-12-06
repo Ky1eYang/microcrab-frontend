@@ -73,7 +73,7 @@
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }

@@ -678,7 +678,7 @@
   margin: 0 auto 20px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  border-radius: var(--r-md);
   padding: 10px 12px 10px 16px;
   display: flex;
   align-items: flex-end;
@@ -957,7 +957,7 @@
 .settings-card {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -3951,7 +3951,7 @@
   box-sizing: border-box;
   border: 1px solid var(--border);
   background: color-mix(in oklab, var(--bg-subtle) 55%, transparent);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   overflow: hidden;
   margin: 4px 0;
 }
@@ -6463,7 +6463,7 @@
   padding: 10px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
 
 .project-ref-kind {

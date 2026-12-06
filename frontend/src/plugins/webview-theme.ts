@@ -12,7 +12,7 @@ export const WEBVIEW_THEME_TOKENS = {
   border: "--border",
   "border-strong": "--border-strong",
   "control-border": "--control-border",
-  focus: "--focus",
+  focus: "--plugin-focus",
   success: "--success",
   warning: "--warn",
   danger: "--danger",

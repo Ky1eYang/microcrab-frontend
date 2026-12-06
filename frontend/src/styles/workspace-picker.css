@@ -40,7 +40,7 @@
 .workspace-flyout-pane {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-pop);
   padding: 6px;
   box-sizing: border-box;
@@ -84,7 +84,7 @@
   padding: 7px 8px;
   border: 0;
   background: transparent;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   text-align: left;
   color: var(--text);
@@ -139,7 +139,7 @@
 .workspace-flyout-search .settings-input {
   width: 100%;
   box-sizing: border-box;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 6px 10px 6px 28px;
   font-size: var(--fs-sm);
   background: var(--bg-subtle);
@@ -195,7 +195,7 @@
   padding: 7px 8px;
   border: 0;
   background: transparent;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   text-align: left;
   color: var(--text);
