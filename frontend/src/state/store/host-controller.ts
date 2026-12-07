@@ -316,6 +316,7 @@ export class StoreHostController {
               ...project,
               host_connected: connected,
               status: connected ? "online" : "offline",
+              ...(connected ? { provisional: false } : {}),
             }
           : project,
       ),
@@ -325,6 +326,7 @@ export class StoreHostController {
               ...project,
               host_connected: connected,
               status: connected ? "online" : "offline",
+              ...(connected ? { provisional: false } : {}),
             }
           : project,
       ),
@@ -725,6 +727,7 @@ export class StoreHostController {
             ...item,
             host_connected: patch.connected,
             status: patch.connected ? "online" : "offline",
+            ...(patch.connected ? { provisional: false } : {}),
           };
     const pinnedSession =
       !!state.sessionId && selectedProjectId(state) === projectId;
@@ -1457,6 +1460,7 @@ export class StoreHostController {
                 host_id: descriptor.host_id,
                 workspace_id: descriptor.workspace_id,
                 root: descriptor.workspace_root,
+                provisional: false,
                 host_connected: true,
                 status: "online",
               }
@@ -1467,6 +1471,7 @@ export class StoreHostController {
             ? {
                 ...p,
                 path: descriptor.workspace_root,
+                provisional: false,
                 host_connected: true,
                 status: "online",
               }

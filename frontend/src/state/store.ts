@@ -4296,6 +4296,20 @@ export class AppStore {
           this.toast(t("toast.interruptRequested"), "success");
           return;
         }
+        case "RefreshProjects": {
+          const cycle = this.lifecycle;
+          const listed = await this.call<{ items: NativeProject[] }>(
+            "project.list",
+            {},
+            undefined,
+          );
+          if (cycle !== this.lifecycle) return;
+          this.update({
+            projects: listed.items,
+            knownProjects: listed.items.map((p) => ({ ...p, path: p.root })),
+          });
+          return listed.items;
+        }
         case "RefreshSessions": {
           await this.reloadSessions();
           return;

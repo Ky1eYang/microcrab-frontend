@@ -1,5 +1,5 @@
 import "../../styles/teamwork.css";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { TeamworkMemberInput, TeamworkView } from "../../client/teamworks";
 import { t } from "../../i18n";
 import { useApp } from "../../state";
@@ -9,6 +9,7 @@ import { OwnerSettings } from "./OwnerSettings";
 
 type TeamworkTab = "general" | "members" | "agent";
 const TABS: readonly TeamworkTab[] = ["general", "members", "agent"];
+const MEMBER_ALIAS_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 
 function sortOrchestratorFirst<T extends { agent?: string | null; title?: string; id: string }>(
   rows: T[],
@@ -126,19 +127,64 @@ function TeamworkSettingsContent({
       enabled: member.enabled,
     })),
   );
+  const defaultPickerProjectId = useMemo(() => {
+    if (
+      teamwork?.host_project_id &&
+      state.projects.some((p) => p.id === teamwork.host_project_id)
+    ) {
+      return teamwork.host_project_id;
+    }
+    return nonProvisionalProjects[0]?.id ?? state.projects[0]?.id ?? "";
+  }, [teamwork?.host_project_id, nonProvisionalProjects, state.projects]);
   const [pickerProjectId, setPickerProjectId] = useState(
-    () => nonProvisionalProjects[0]?.id ?? "",
+    () => defaultPickerProjectId,
   );
   const [pickerSessionId, setPickerSessionId] = useState("");
   const [pickerAlias, setPickerAlias] = useState("");
   const [pickerRoleSummary, setPickerRoleSummary] = useState("");
-  const [optInConfirmed, setOptInConfirmed] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
+  const [refreshingTargets, setRefreshingTargets] = useState(false);
+  const refreshSeqRef = useRef(0);
+
+  const refreshTargetLists = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    setRefreshingTargets(true);
+    try {
+      await Promise.allSettled([
+        dispatch({ type: "RefreshProjects" }),
+        dispatch({ type: "RefreshSessions" }),
+      ]);
+    } finally {
+      if (refreshSeqRef.current === seq) {
+        setRefreshingTargets(false);
+      }
+    }
+  }, [dispatch]);
 
   useEffect(() => {
     setTab(initialTab);
     setShowAddMember(false);
   }, [initialTab, teamwork?.id]);
+
+  useEffect(() => {
+    if (tab === "members") {
+      void refreshTargetLists();
+    }
+  }, [tab, teamwork?.id, refreshTargetLists]);
+
+  useEffect(() => {
+    if (!hostProjectId && firstHostProject) {
+      setHostProjectId(firstHostProject);
+    }
+  }, [hostProjectId, firstHostProject]);
+
+  useEffect(() => {
+    if (!pickerProjectId || !state.projects.some((p) => p.id === pickerProjectId)) {
+      if (defaultPickerProjectId && defaultPickerProjectId !== pickerProjectId) {
+        setPickerProjectId(defaultPickerProjectId);
+      }
+    }
+  }, [pickerProjectId, state.projects, defaultPickerProjectId]);
 
   const dismiss = () => {
     if (!busy) void dispatch({ type: "DismissPopup" });
@@ -159,6 +205,12 @@ function TeamworkSettingsContent({
       setPickerSessionId(candidateSessions[0]?.id ?? "");
     }
   }, [candidateSessions, pickerSessionId]);
+
+  const pickerProjectNeedsExternalSpeaker = useMemo(() => {
+    if (!pickerProjectId) return false;
+    const known = teamwork?.members.find((m) => m.project_id === pickerProjectId);
+    return known?.external_messaging_enabled !== true;
+  }, [pickerProjectId, teamwork?.members]);
 
   const projectNeedingOptIn = useMemo(() => {
     if (!teamwork) return [] as string[];
@@ -245,6 +297,10 @@ function TeamworkSettingsContent({
       setError(t("teamwork.error.memberFieldsRequired"));
       return;
     }
+    if (!MEMBER_ALIAS_PATTERN.test(cleanAlias)) {
+      setError(t("teamwork.error.invalidAlias"));
+      return;
+    }
     if (draftMembers.some((m) => m.alias === cleanAlias)) {
       setError(t("teamwork.error.duplicateAlias"));
       return;
@@ -271,10 +327,6 @@ function TeamworkSettingsContent({
 
   const handleSaveMembers = async () => {
     if (!teamwork) return;
-    if (projectNeedingOptIn.length > 0 && !optInConfirmed) {
-      setError(t("teamwork.error.optInRequired"));
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
@@ -284,9 +336,7 @@ function TeamworkSettingsContent({
         payload: {
           expected_revision: teamwork.revision,
           members: draftMembers,
-          enable_project_external_messaging: optInConfirmed
-            ? projectNeedingOptIn
-            : [],
+          enable_project_external_messaging: projectNeedingOptIn,
         },
       });
     } catch (err) {
@@ -526,14 +576,36 @@ function TeamworkSettingsContent({
                       aria-label={t("teamwork.members.toggleAdd")}
                       aria-expanded={showAddMember}
                       data-testid="teamwork-toggle-add-member"
-                      onClick={() => setShowAddMember((v) => !v)}
+                      onClick={() =>
+                        setShowAddMember((v) => {
+                          const next = !v;
+                          if (next) void refreshTargetLists();
+                          return next;
+                        })
+                      }
                     >
                       <Icon name={showAddMember ? "close" : "plus"} size={14} />
                     </button>
                   </div>
                   {showAddMember && (
                     <div className="teamwork-stack" data-testid="teamwork-add-member-panel">
-                      <strong>{t("teamwork.members.addHeading")}</strong>
+                      <div className="teamwork-card-header-row">
+                        <strong>{t("teamwork.members.addHeading")}</strong>
+                        <button
+                          type="button"
+                          className="ghost-btn teamwork-refresh-btn"
+                          disabled={refreshingTargets}
+                          data-testid="teamwork-refresh-targets"
+                          onClick={() => void refreshTargetLists()}
+                        >
+                          <Icon name="refresh" size={14} />
+                          <span>
+                            {refreshingTargets
+                              ? t("teamwork.members.refreshing")
+                              : t("teamwork.members.refresh")}
+                          </span>
+                        </button>
+                      </div>
                       <div className="teamwork-grid-2">
                         <div className="teamwork-field">
                           <label className="teamwork-field-label" htmlFor="tw-pick-project">
@@ -563,7 +635,11 @@ function TeamworkSettingsContent({
                             onChange={(e) => setPickerSessionId(e.target.value)}
                           >
                             {candidateSessions.length === 0 ? (
-                              <option value="">{t("teamwork.members.noSessions")}</option>
+                              <option value="">
+                                {refreshingTargets
+                                  ? t("teamwork.members.loadingSessions")
+                                  : t("teamwork.members.noSessions")}
+                              </option>
                             ) : (
                               candidateSessions.map((s) => (
                                 <option key={s.id} value={s.id}>
@@ -601,6 +677,11 @@ function TeamworkSettingsContent({
                           />
                         </div>
                       </div>
+                      {pickerProjectNeedsExternalSpeaker && pickerSessionId && (
+                        <div className="teamwork-optin-banner" role="status">
+                          {t("teamwork.members.autoExternalSpeakerHint")}
+                        </div>
+                      )}
                       <div className="teamwork-actions-end">
                         <button
                           type="button"
@@ -680,15 +761,6 @@ function TeamworkSettingsContent({
                         projects: projectNeedingOptIn.join(", "),
                       })}
                     </div>
-                    <label className="teamwork-optin-check">
-                      <input
-                        type="checkbox"
-                        checked={optInConfirmed}
-                        data-testid="teamwork-optin-checkbox"
-                        onChange={(e) => setOptInConfirmed(e.target.checked)}
-                      />
-                      <span>{t("teamwork.members.optInConfirm")}</span>
-                    </label>
                   </div>
                 )}
 

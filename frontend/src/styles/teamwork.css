@@ -186,6 +186,13 @@ dialog.teamwork-settings-dialog::backdrop {
   min-width: 0;
 }
 
+.teamwork-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
 .teamwork-member-row {
   display: grid;
   grid-template-columns: minmax(110px, 0.8fr) minmax(150px, 1.4fr) auto;

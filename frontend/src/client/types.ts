@@ -1556,6 +1556,7 @@ export type AppAction =
   | { type: "SteerInput" }
   | { type: "Submit"; mode?: string }
   | { type: "Interrupt" }
+  | { type: "RefreshProjects" }
   | { type: "RefreshSessions" }
   | { type: "OpenMenu"; value: string }
   | { type: "CloseMenu" }
