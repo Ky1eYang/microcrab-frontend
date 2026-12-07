@@ -9,6 +9,7 @@ import { PluginSurface } from "../../plugins/PluginSidebar";
 import { TrajectoryView } from "../trajectory";
 import { SubAgentDetailDialog } from "../popups/SubAgentDetailDialog";
 import { Conversation } from "../conversation";
+import { TeamworkMemberStrip } from "../teamwork/TeamworkMemberStrip";
 
 const NativeStateViewer = lazy(() =>
   import("../state-viewer/NativeStateViewer").then(({ NativeStateViewer }) => ({
@@ -76,6 +77,7 @@ export const ConversationPage = memo(function ConversationPage({
             : { display: "none" }
         }
       >
+        <TeamworkMemberStrip />
         <Conversation />
       </div>
       {!activePlugin && state.viewMode === "trajectory" && (

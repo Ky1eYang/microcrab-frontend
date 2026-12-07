@@ -239,8 +239,10 @@ export function SessionRail() {
     "resolvedLocale",
     "sessionId",
     "sessions",
+    "teamworks",
   ]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [teamworksCollapsed, setTeamworksCollapsed] = useState(false);
   const [expandedMore, setExpandedMore] = useState<Set<string>>(new Set());
   const emit = (action: import("../client/types").AppAction["type"], value?: string) =>
     dispatch(
@@ -368,9 +370,13 @@ export function SessionRail() {
   const conversations: SessionView[] = [];
   const sessionLabel = referenceLabels("session", state.sessions.map((row) => row.id));
   const label = (s: SessionView) => s.title.trim() || sessionLabel(s.id);
+  const teamworkSessionIds = new Set(
+    state.teamworks.map((tw) => tw.teamwork_session_id),
+  );
   const sessions = state.sessions.filter(
     (s) =>
       !s.parentID &&
+      !teamworkSessionIds.has(s.id) &&
       (!state.pendingSessionCreation || state.pendingSessionCreation.visibleSessionIds.has(s.id)) &&
       (!state.filter ||
         (label(s).toLowerCase().includes(state.filter.toLowerCase()) || s.id === state.filter.trim())),
@@ -452,6 +458,99 @@ export function SessionRail() {
         </button>
       </div>
       <div className="session-rail-scroll-content">
+        <div className="rail-section-group">
+          <div className="rail-section-header-row">
+            <button
+              type="button"
+              className="rail-sec-action-btn"
+              onClick={() => setTeamworksCollapsed((v) => !v)}
+              aria-expanded={!teamworksCollapsed}
+            >
+              <Icon
+                className={`rail-project-chevron${!teamworksCollapsed ? " expanded" : ""}`}
+                name="chevron"
+                size={12}
+              />
+            </button>
+            <span className="rail-section-title">{t("rail.teamworks")}</span>
+            <div className="rail-section-header-actions">
+              <button
+                type="button"
+                className="rail-sec-action-btn"
+                title={t("teamwork.new")}
+                data-testid="rail-create-teamwork"
+                onClick={() =>
+                  void dispatch({
+                    type: "OpenTeamworkSettings",
+                    teamworkId: null,
+                    tab: "general",
+                  })
+                }
+              >
+                <Icon name="plus" size={13} />
+              </button>
+            </div>
+          </div>
+          {!teamworksCollapsed && (
+            <div className="rail-conversations-list">
+              {state.teamworks.length === 0 ? (
+                <div className="rail-empty-hint">{t("teamwork.empty")}</div>
+              ) : (
+                state.teamworks.map((tw) => (
+                  <div
+                    key={tw.id}
+                    className="rail-teamwork-row"
+                    data-active={state.sessionId === tw.teamwork_session_id}
+                    data-testid={`rail-teamwork-${tw.id}`}
+                  >
+                    <button
+                      type="button"
+                      className="rail-teamwork-main"
+                      onClick={() => {
+                        pickSession();
+                        void dispatch({
+                          type: "Attach",
+                          value: tw.teamwork_session_id,
+                        });
+                      }}
+                    >
+                      <span
+                        className="teamwork-strip-dot"
+                        data-ok={tw.host_connected ? "true" : "false"}
+                        title={
+                          tw.host_connected
+                            ? t("teamwork.host.connected")
+                            : t("teamwork.host.disconnected")
+                        }
+                      />
+                      <span className="rail-teamwork-name" title={tw.name}>
+                        {tw.name}
+                      </span>
+                      <span className="rail-teamwork-count">{tw.members.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="rail-teamwork-settings-btn"
+                      title={t("teamwork.settings.open")}
+                      aria-label={t("teamwork.settings.open")}
+                      data-testid={`rail-teamwork-settings-${tw.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void dispatch({
+                          type: "OpenTeamworkSettings",
+                          teamworkId: tw.id,
+                          tab: "general",
+                        });
+                      }}
+                    >
+                      <Icon name="settings" size={13} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
         {!!groups.size && (
           <div className="rail-section-group">
             <div className="rail-section-header-row">

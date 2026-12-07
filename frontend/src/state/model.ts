@@ -107,6 +107,7 @@ export function initialState(): AppState {
     capabilities: null,
     agents: [],
     projects: [],
+    teamworks: [],
     draftAgent: "",
     draftMode: "plan",
     policy: null,

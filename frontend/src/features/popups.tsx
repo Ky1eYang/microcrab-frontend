@@ -7,6 +7,7 @@ import { RemoteConnectDialog } from "./popups/RemoteConnectDialog";
 import { SearchDialog, ModelDialog } from "./popups/SearchDialog";
 import { SessionPermissionsDialog } from "./popups/SessionPermissionsDialog";
 import { ProjectSettingsDialog } from "./popups/ProjectSettingsDialog";
+import { TeamworkSettingsDialog } from "./popups/TeamworkSettingsDialog";
 export function PopupView() {
   const { state, dispatch } = useAppFields([
     "popup",
@@ -19,6 +20,7 @@ export function PopupView() {
   if (p.type === "sessionPermissions")
     return <SessionPermissionsDialog key={`${p.sessionId}:${p.requestId}`} />;
   if (p.type === "projectSettings") return <ProjectSettingsDialog />;
+  if (p.type === "teamworkSettings") return <TeamworkSettingsDialog />;
   if (p.type === "remoteConnect" || p.type === "createProject")
     return (
       <RemoteConnectDialog

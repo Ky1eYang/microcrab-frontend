@@ -34,6 +34,12 @@ import {
   type CurrentPermissionResponse,
 } from "./permissions";
 import type { NativeHostState, NativeHostStateDetails, NativeOwnerEvent } from "./types";
+import type {
+  CreateTeamworkRequest,
+  ReplaceTeamworkMembersRequest,
+  TeamworkView,
+  UpdateTeamworkRequest,
+} from "./teamworks";
 import { traceEvent } from "./trace";
 export { CommandError } from "./errors";
 import { CommandError } from "./errors";
@@ -1232,6 +1238,40 @@ export class ApiClient {
   }
   readAccountPreferences(owner: string, signal?: AbortSignal) {
     return this.userResources.readAccountPreferences(owner, signal);
+  }
+  listTeamworks(signal?: AbortSignal): Promise<{ items: TeamworkView[] }> {
+    return this.userResources.listTeamworks(signal);
+  }
+  getTeamwork(teamworkId: string, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.getTeamwork(teamworkId, signal);
+  }
+  createTeamwork(payload: CreateTeamworkRequest, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.createTeamwork(payload, signal);
+  }
+  updateTeamwork(teamworkId: string, payload: UpdateTeamworkRequest, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.updateTeamwork(teamworkId, payload, signal);
+  }
+  replaceTeamworkMembers(
+    teamworkId: string,
+    payload: ReplaceTeamworkMembersRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    return this.userResources.replaceTeamworkMembers(teamworkId, payload, signal);
+  }
+  deleteTeamwork(
+    teamworkId: string,
+    deleteSession = false,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: boolean; teamwork_id: string }> {
+    return this.userResources.deleteTeamwork(teamworkId, deleteSession, signal);
+  }
+  closeTeamworkDialogue(
+    teamworkId: string,
+    dialogueId: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<{ closed: boolean; dialogue_id: string }> {
+    return this.userResources.closeTeamworkDialogue(teamworkId, dialogueId, alias, signal);
   }
   saveAccountPreferences(
     owner: string,

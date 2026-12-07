@@ -1032,6 +1032,7 @@ export interface NativeProject {
   host_id?: string;
   workspace_id?: string;
   host_connected?: boolean;
+  provisional?: boolean;
   status?: "online" | "offline" | string;
 }
 export interface AgentInfo {
@@ -1335,6 +1336,12 @@ export type PopupState =
       pending?: boolean;
     }
   | {
+      type: "teamworkSettings";
+      teamworkId: string | null;
+      tab: "general" | "members" | "agent";
+      pending?: boolean;
+    }
+  | {
       type: "sessionPermissions";
       sessionId: string;
       requestId: string;
@@ -1625,13 +1632,32 @@ export type AppAction =
     }
   | { type: "OpenSettings" }
   | { type: "SetSettingsTab"; value: string }
-  | {
-      type: "OpenProjectSettings";
-      value?: string;
-      projectId?: string;
-      tab?: string;
-    }
+  | { type: "OpenProjectSettings"; value?: string; projectId?: string; tab?: string }
   | { type: "SetProjectSettingsTab"; value: string }
+  | {
+      type: "OpenTeamworkSettings";
+      teamworkId?: string | null;
+      tab?: "general" | "members" | "agent";
+    }
+  | { type: "SetTeamworkSettingsTab"; value: "general" | "members" | "agent" }
+  | { type: "RefreshTeamworks" }
+  | {
+      type: "CreateTeamwork";
+      payload: import("./teamworks").CreateTeamworkRequest;
+      attachAfter?: boolean;
+    }
+  | {
+      type: "UpdateTeamwork";
+      teamworkId: string;
+      payload: import("./teamworks").UpdateTeamworkRequest;
+    }
+  | {
+      type: "ReplaceTeamworkMembers";
+      teamworkId: string;
+      payload: import("./teamworks").ReplaceTeamworkMembersRequest;
+    }
+  | { type: "DeleteTeamwork"; teamworkId: string; deleteSession?: boolean }
+  | { type: "CloseTeamworkDialogue"; teamworkId: string; dialogueId: string; alias?: string }
   | { type: "SetLocale"; value: LocalePreference | string }
   | { type: "OpenSearch" }
   | { type: "SetSearchQuery"; value: string }
@@ -1825,6 +1851,7 @@ export interface AppState {
   capabilities: Capabilities | null;
   agents: AgentInfo[];
   projects: NativeProject[];
+  teamworks: import("./teamworks").TeamworkView[];
   draftAgent: string;
   /** Exact component of a manually selected draft Agent. */
   draftAgentComponent?: string;

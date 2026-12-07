@@ -1383,6 +1383,12 @@ export class AppStore {
         : ({ items: [] } as NativeModelCatalog);
     const sessions =
       results[2].status === "fulfilled" ? results[2].value : null;
+    void this.api
+      .listTeamworks()
+      .then((res) => {
+        if (current()) this.update({ teamworks: res.items });
+      })
+      .catch(() => {});
     traceEvent("bootstrap.catalogs", {
       interactionId,
       outcome: results.every((r) => r.status === "fulfilled")

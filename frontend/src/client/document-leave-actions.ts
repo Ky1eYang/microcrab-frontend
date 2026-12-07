@@ -65,19 +65,25 @@ export function documentLeaveSelector(
     case "OpenRemoteConnectDialog":
     case "OpenSessionPermissionsDialog":
     case "OpenProjectSettings":
-      return state.popup?.type === "projectSettings"
-        ? ".project-settings-dialog"
+    case "OpenTeamworkSettings":
+      if (state.popup?.type === "projectSettings")
+        return ".project-settings-dialog";
+      return state.popup?.type === "teamworkSettings"
+        ? ".teamwork-settings-dialog"
         : undefined;
     case "SetSettingsTab":
-      return state.popup?.type === "settings" &&
-        state.popup.tab === "session-config" &&
-        action.value !== "session-config"
-        ? "[data-testid='external-speakers']"
+      return state.popup?.type === "settings"
+        ? state.popup.tab === "session-config" &&
+          action.value !== "session-config"
+          ? "[data-testid='external-speakers']"
+          : undefined
         : undefined;
     case "DismissPopup":
     case "CloseSubAgentDetail":
       if (state.popup?.type === "projectSettings")
         return ".project-settings-dialog";
+      if (state.popup?.type === "teamworkSettings")
+        return ".teamwork-settings-dialog";
       if (
         state.popup?.type === "settings" &&
         state.popup.tab === "session-config"

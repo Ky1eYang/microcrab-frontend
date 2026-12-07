@@ -27,6 +27,16 @@ import {
   type CitationRequest,
 } from "../citations";
 import { CommandError } from "../errors";
+import {
+  teamworkCloseDialoguePath,
+  teamworkListPath,
+  teamworkMembersPath,
+  teamworkPath,
+  type CreateTeamworkRequest,
+  type ReplaceTeamworkMembersRequest,
+  type TeamworkView,
+  type UpdateTeamworkRequest,
+} from "../teamworks";
 import type { NativeChildDetail } from "../types";
 import { MAX_PENDING, type HttpCall } from "./routes";
 
@@ -705,6 +715,132 @@ export class UserResourceClient {
       undefined,
       signal,
       true,
+    );
+  }
+
+  async listTeamworks(signal?: AbortSignal): Promise<{ items: TeamworkView[] }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<{ items: TeamworkView[] }>(
+      this.deps.url(teamworkListPath()),
+      "GET",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async getTeamwork(teamworkId: string, signal?: AbortSignal): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkPath(teamworkId)),
+      "GET",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async createTeamwork(
+    payload: CreateTeamworkRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkListPath()),
+      "POST",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async updateTeamwork(
+    teamworkId: string,
+    payload: UpdateTeamworkRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkPath(teamworkId)),
+      "PATCH",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async replaceTeamworkMembers(
+    teamworkId: string,
+    payload: ReplaceTeamworkMembersRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkMembersPath(teamworkId)),
+      "PUT",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async deleteTeamwork(
+    teamworkId: string,
+    deleteSession = false,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: boolean; teamwork_id: string }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    const suffix = deleteSession ? "?delete_session=true" : "";
+    return this.deps.http<{ deleted: boolean; teamwork_id: string }>(
+      this.deps.url(`${teamworkPath(teamworkId)}${suffix}`),
+      "DELETE",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async closeTeamworkDialogue(
+    teamworkId: string,
+    dialogueId: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<{ closed: boolean; dialogue_id: string }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<{ closed: boolean; dialogue_id: string }>(
+      this.deps.url(teamworkCloseDialoguePath(teamworkId, dialogueId)),
+      "POST",
+      alias ? JSON.stringify({ alias }) : "{}",
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
     );
   }
 }
