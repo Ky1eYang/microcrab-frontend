@@ -90,15 +90,26 @@ function TeamworkSettingsContent({
     state.projects[0]?.id ??
     "";
 
+  const mainAgents = useMemo(
+    () =>
+      state.agents.filter((a) =>
+        a.modes.some(
+          (m) =>
+            m.role === "main_agent" || m.role === "both" || m.role === undefined,
+        ),
+      ),
+    [state.agents],
+  );
+
   // General & Create state
   const [name, setName] = useState(teamwork?.name ?? "");
   const [description, setDescription] = useState(teamwork?.description ?? "");
   const [hostProjectId, setHostProjectId] = useState(firstHostProject);
   const [coordinatorSelection, setCoordinatorSelection] = useState(() => {
     const preferred =
-      state.agents.find((a) => a.name === "orchestrator") ??
+      mainAgents.find((a) => a.name === "orchestrator") ??
       (state.draftAgent
-        ? state.agents.find((a) => a.name === state.draftAgent)
+        ? mainAgents.find((a) => a.name === state.draftAgent)
         : undefined);
     return preferred ? coordinatorOptionValue(preferred) : "";
   });
@@ -693,7 +704,7 @@ function TeamworkSettingsContent({
                     onChange={(e) => setCoordinatorSelection(e.target.value)}
                   >
                     <option value="">{t("teamwork.agent.defaultOrchestrator")}</option>
-                    {state.agents.map((agent) => (
+                    {mainAgents.map((agent) => (
                       <option
                         key={`${agent.name}:${agent.component ?? ""}`}
                         value={coordinatorOptionValue(agent)}
