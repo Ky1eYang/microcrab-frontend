@@ -374,14 +374,15 @@ function AgentsPane({ projectId }: { projectId: string }) {
           );
         })}
       </div>
-      {/* TODO(T3): WASM agent upload / install API. */}
       <div className="settings-actions-row">
         <button
           type="button"
           className="ghost-btn"
           data-testid="project-agent-upload"
-          disabled
-          title={t("errors.todo.T3")}
+          onClick={() => {
+            void dispatch({ type: "DismissPopup" });
+            void dispatch({ type: "OpenDashboard", value: "settings/agents" });
+          }}
         >
           {t("project.settings.agents.upload")}
         </button>

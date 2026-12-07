@@ -21,6 +21,31 @@ function sortOrchestratorFirst<T extends { agent?: string | null; title?: string
   });
 }
 
+function coordinatorOptionValue(agent: {
+  name: string;
+  component?: string;
+}): string {
+  return agent.component ? `${agent.component}::${agent.name}` : agent.name;
+}
+
+function parseCoordinatorOption(raw: string): {
+  agent?: string;
+  component?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const sep = trimmed.indexOf("::");
+  if (sep > 0) {
+    const component = trimmed.slice(0, sep).trim();
+    const agent = trimmed.slice(sep + 2).trim();
+    return {
+      component: component || undefined,
+      agent: agent || undefined,
+    };
+  }
+  return { agent: trimmed };
+}
+
 export function TeamworkSettingsDialog() {
   const { state } = useApp();
   const popup = state.popup;
@@ -69,9 +94,13 @@ function TeamworkSettingsContent({
   const [name, setName] = useState(teamwork?.name ?? "");
   const [description, setDescription] = useState(teamwork?.description ?? "");
   const [hostProjectId, setHostProjectId] = useState(firstHostProject);
-  const [coordinatorAgent, setCoordinatorAgent] = useState(() => {
-    const hasOrchestrator = state.agents.some((a) => a.name === "orchestrator");
-    return hasOrchestrator ? "orchestrator" : state.draftAgent || "";
+  const [coordinatorSelection, setCoordinatorSelection] = useState(() => {
+    const preferred =
+      state.agents.find((a) => a.name === "orchestrator") ??
+      (state.draftAgent
+        ? state.agents.find((a) => a.name === state.draftAgent)
+        : undefined);
+    return preferred ? coordinatorOptionValue(preferred) : "";
   });
   const [coordinatorMode, setCoordinatorMode] = useState("");
   const [deleteSessionToo, setDeleteSessionToo] = useState(false);
@@ -165,13 +194,15 @@ function TeamworkSettingsContent({
     setError(null);
     try {
       if (!teamwork) {
+        const picked = parseCoordinatorOption(coordinatorSelection);
         await dispatch({
           type: "CreateTeamwork",
           payload: {
             name: name.trim(),
             description: description.trim(),
             host_project_id: hostProjectId,
-            agent: coordinatorAgent.trim() || undefined,
+            component: picked.component,
+            agent: picked.agent,
             mode: coordinatorMode.trim() || undefined,
           },
           attachAfter: true,
@@ -658,13 +689,17 @@ function TeamworkSettingsContent({
                   <select
                     id="tw-agent-select"
                     className="teamwork-select"
-                    value={coordinatorAgent}
-                    onChange={(e) => setCoordinatorAgent(e.target.value)}
+                    value={coordinatorSelection}
+                    onChange={(e) => setCoordinatorSelection(e.target.value)}
                   >
                     <option value="">{t("teamwork.agent.defaultOrchestrator")}</option>
                     {state.agents.map((agent) => (
-                      <option key={`${agent.name}:${agent.component}`} value={agent.name}>
-                        {agentLabel(agent.name)} ({agent.name})
+                      <option
+                        key={`${agent.name}:${agent.component ?? ""}`}
+                        value={coordinatorOptionValue(agent)}
+                      >
+                        {agentLabel(agent.name)} ({agent.name}
+                        {agent.component ? ` · ${agent.component.slice(0, 8)}` : ""})
                       </option>
                     ))}
                   </select>

@@ -11,6 +11,7 @@ import {
 import { t } from "../../../i18n";
 import { useApp, useAppStore } from "../../../state";
 import { ModalContainer } from "../components/ModalContainer";
+import { StorageQuotaBar } from "../components/StorageQuotaBar";
 
 type FilterKind = "all" | "local_blob" | "shortcut" | "current_session";
 
@@ -112,11 +113,6 @@ export const PersonalLibraryView: React.FC<{ refreshSignal?: number }> = ({
       );
     });
   }, [items, search, filterKind, state.sessionId]);
-
-  const quotaPct = useMemo(() => {
-    if (!quota || quota.max_bytes <= 0) return 0;
-    return Math.min(100, Math.round((quota.used_bytes / quota.max_bytes) * 100));
-  }, [quota]);
 
   const toast = (text: string, kind: "info" | "warn" = "info") => {
     setNotice(text);
@@ -380,7 +376,6 @@ export const PersonalLibraryView: React.FC<{ refreshSignal?: number }> = ({
   }, [items, state.sessionId]);
 
   const hasActiveFilters = search.trim() !== "" || filterKind !== "all";
-  const quotaTone = quotaPct >= 90 ? "danger" : quotaPct >= 75 ? "warn" : "ok";
 
   if (!userId) {
     return (
@@ -438,41 +433,8 @@ export const PersonalLibraryView: React.FC<{ refreshSignal?: number }> = ({
           </div>
         </div>
 
-        {/* Recessed Quota Meter */}
-        {quota && (
-          <div className="sb-terminal-box p-3.5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="font-medium text-neutral-200">
-                  {t("personalLibrary.quota.title")}
-                </span>
-                <span className="sb-tag-pill font-mono">
-                  {formatLibraryBytes(quota.used_bytes)} /{" "}
-                  {formatLibraryBytes(quota.max_bytes)}
-                </span>
-                <span className="text-neutral-400 font-mono">
-                  ({quotaPct}%)
-                </span>
-              </div>
-              <span className="text-neutral-400 font-mono">
-                {t("personalLibrary.quota.entries", {
-                  count: quota.object_count,
-                  max: quota.max_entries,
-                })}
-              </span>
-            </div>
-            <div
-              className="sb-quota-bar"
-              aria-label={t("personalLibrary.quota.aria", { pct: quotaPct })}
-            >
-              <div
-                className="sb-quota-fill"
-                data-tone={quotaTone}
-                style={{ width: `${quotaPct}%` }}
-              />
-            </div>
-          </div>
-        )}
+        {/* Segmented Unified Quota Meter */}
+        {quota && <StorageQuotaBar quota={quota} showEntries />}
 
         {/* Upload Metadata Options */}
         <div className="flex flex-wrap items-center gap-3 pt-1">

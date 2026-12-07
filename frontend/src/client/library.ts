@@ -1,10 +1,20 @@
 import { t } from "../i18n";
 
+export interface StorageQuotaBreakdown {
+  images_bytes: number;
+  documents_bytes: number;
+  captures_bytes: number;
+  agent_wasm_bytes: number;
+}
+
 export interface PersonalLibraryQuota {
   used_bytes: number;
   max_bytes: number;
   object_count: number;
   max_entries: number;
+  agent_wasm_count?: number;
+  agent_wasm_dedup_count?: number;
+  breakdown?: StorageQuotaBreakdown;
 }
 
 export type PersonalLibraryShortcutTarget =

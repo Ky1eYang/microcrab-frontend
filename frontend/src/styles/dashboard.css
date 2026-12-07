@@ -1012,6 +1012,95 @@ dialog.sb-native-dialog::backdrop {
   overflow: hidden;
 }
 
+.sb-quota-segmented {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.sb-quota-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 0.25s ease;
+}
+
+.sb-quota-seg-images {
+  background-color: var(--chart-1);
+}
+
+.sb-quota-seg-documents {
+  background-color: var(--chart-2);
+}
+
+.sb-quota-seg-captures {
+  background-color: var(--chart-3);
+}
+
+.sb-quota-seg-agent {
+  background-color: var(--chart-4);
+}
+
+.sb-quota-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.sb-quota-dot-images {
+  background-color: var(--chart-1);
+}
+
+.sb-quota-dot-documents {
+  background-color: var(--chart-2);
+}
+
+.sb-quota-dot-captures {
+  background-color: var(--chart-3);
+}
+
+.sb-quota-dot-agent {
+  background-color: var(--chart-4);
+}
+
+.sb-quota-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.sb-quota-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sb-tag-pill-danger {
+  color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+}
+
+.sb-tag-pill-warn {
+  color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn) 10%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 25%, transparent);
+}
+
+.sb-agent-diag {
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+}
+
 .sb-quota-fill {
   height: 100%;
   border-radius: 999px;

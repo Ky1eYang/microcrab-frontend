@@ -15,6 +15,7 @@ import { t, type LocalePreference } from "../../../i18n";
 import { useAppFields, useAppStore } from "../../../state";
 import { ModalContainer } from "../components/ModalContainer";
 import { OwnerSettings, ProvidersSettings } from "../../popups/OwnerSettings";
+import { UserAgentsView } from "./UserAgentsView";
 
 const p = (key: string, params?: Record<string, string | number>) =>
   t(`accountPreferences.${key}`, params);
@@ -50,6 +51,7 @@ export function ConsoleSettingsView({
   const navItems: { id: ConsoleSettingsSection; label: string }[] = [
     { id: "providers", label: t("ownerSettings.providers") },
     { id: "defaults", label: t("ownerSettings.defaults") },
+    { id: "agents", label: t("console.settings.agents") },
     { id: "preferences", label: t("console.settings.preferences") },
   ];
 
@@ -92,6 +94,8 @@ export function ConsoleSettingsView({
           <OwnerSettings key={owner} scope={{ kind: "user" }} />
         </div>
       )}
+
+      {section === "agents" && <UserAgentsView owner={owner} />}
 
       {section === "preferences" &&
         (owner ? (

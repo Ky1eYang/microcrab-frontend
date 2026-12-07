@@ -1363,6 +1363,24 @@ export class ApiClient {
   ) {
     return this.userResources.libraryReadBlob(userId, refId, hint, signal);
   }
+  listUserAgents(userId: string, projectId?: string) {
+    return this.userResources.listUserAgents(userId, projectId);
+  }
+  probeUserAgents(userId: string, projectId?: string) {
+    return this.userResources.probeUserAgents(userId, projectId);
+  }
+  probeUserAgent(userId: string, digest: string, projectId?: string) {
+    return this.userResources.probeUserAgent(userId, digest, projectId);
+  }
+  uploadUserAgent(userId: string, file: File, projectId?: string) {
+    return this.userResources.uploadUserAgent(userId, file, projectId);
+  }
+  setUserAgentEnabled(userId: string, digest: string, enabled: boolean) {
+    return this.userResources.setUserAgentEnabled(userId, digest, enabled);
+  }
+  deleteUserAgent(userId: string, digest: string) {
+    return this.userResources.deleteUserAgent(userId, digest);
+  }
   private async observe<T>(
     method: string,
     sessionId: string | undefined,

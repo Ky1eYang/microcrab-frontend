@@ -49,6 +49,7 @@ export interface CreateTeamworkRequest {
   name: string;
   description?: string;
   host_project_id: string;
+  component?: string;
   agent?: string;
   mode?: string;
   model_selection?: {

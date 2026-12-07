@@ -14,6 +14,7 @@ export type DashboardSubTab = "overview" | "cache";
 export const CONSOLE_SETTINGS_SECTIONS = [
   "providers",
   "defaults",
+  "agents",
   "preferences",
 ] as const;
 
