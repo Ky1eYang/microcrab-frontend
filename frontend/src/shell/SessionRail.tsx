@@ -54,6 +54,14 @@ function SessionRow({
   const active =
     state.page === "conversation" && state.sessionId === session.id;
   const loading = state.sessionAttachingId === session.id;
+  const activeAwaiting =
+    (state.transcript.pendingPermission?.requests?.length ?? 0) > 0 ||
+    state.transcript.pendingQuestions.length > 0;
+  const awaitingInteraction = active
+    ? state.transcript.connected
+      ? activeAwaiting
+      : session.awaitingInteraction === true
+    : session.awaitingInteraction === true;
   const busy = active
     ? state.transcript.sessionStatus === "busy"
     : session.status === "busy";
@@ -114,6 +122,16 @@ function SessionRow({
             title={t("rail.workspaceOffline")}
           >
             <Icon name="warning" size={12} aria-hidden="true" />
+          </span>
+        ) : awaitingInteraction ? (
+          <span
+            className="session-status-awaiting"
+            data-testid="session-status-awaiting"
+            role="img"
+            aria-label={t("rail.awaitingInteraction")}
+            title={t("rail.awaitingInteraction")}
+          >
+            <Icon name="awaiting" size={12} aria-hidden="true" />
           </span>
         ) : busy ? (
           <span className="session-status-spinner" title={t("rail.generating")}>
@@ -240,6 +258,7 @@ export function SessionRail() {
     "sessionId",
     "sessions",
     "teamworks",
+    "transcript",
   ]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [teamworksCollapsed, setTeamworksCollapsed] = useState(false);
@@ -462,7 +481,7 @@ export function SessionRail() {
           <div className="rail-section-header-row">
             <button
               type="button"
-              className="rail-sec-action-btn"
+              className="rail-section-title-toggle"
               onClick={() => setTeamworksCollapsed((v) => !v)}
               aria-expanded={!teamworksCollapsed}
             >
@@ -471,8 +490,8 @@ export function SessionRail() {
                 name="chevron"
                 size={12}
               />
+              <span className="rail-section-title">{t("rail.teamworks")}</span>
             </button>
-            <span className="rail-section-title">{t("rail.teamworks")}</span>
             <div className="rail-section-header-actions">
               <button
                 type="button"
@@ -496,7 +515,22 @@ export function SessionRail() {
               {state.teamworks.length === 0 ? (
                 <div className="rail-empty-hint">{t("teamwork.empty")}</div>
               ) : (
-                state.teamworks.map((tw) => (
+                state.teamworks.map((tw) => {
+                  const twSession = state.sessions.find(
+                    (s) => s.id === tw.teamwork_session_id,
+                  );
+                  const twActive =
+                    state.page === "conversation" &&
+                    state.sessionId === tw.teamwork_session_id;
+                  const twActiveAwaiting =
+                    (state.transcript.pendingPermission?.requests?.length ?? 0) > 0 ||
+                    state.transcript.pendingQuestions.length > 0;
+                  const twAwaiting = twActive
+                    ? state.transcript.connected
+                      ? twActiveAwaiting
+                      : twSession?.awaitingInteraction === true
+                    : twSession?.awaitingInteraction === true;
+                  return (
                   <div
                     key={tw.id}
                     className="rail-teamwork-row"
@@ -526,6 +560,17 @@ export function SessionRail() {
                       <span className="rail-teamwork-name" title={tw.name}>
                         {tw.name}
                       </span>
+                      {twAwaiting && (
+                        <span
+                          className="session-status-awaiting"
+                          data-testid={`rail-teamwork-awaiting-${tw.id}`}
+                          role="img"
+                          aria-label={t("rail.awaitingInteraction")}
+                          title={t("rail.awaitingInteraction")}
+                        >
+                          <Icon name="awaiting" size={12} aria-hidden="true" />
+                        </span>
+                      )}
                       <span className="rail-teamwork-count">{tw.members.length}</span>
                     </button>
                     <button
@@ -546,7 +591,8 @@ export function SessionRail() {
                       <Icon name="settings" size={13} />
                     </button>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}

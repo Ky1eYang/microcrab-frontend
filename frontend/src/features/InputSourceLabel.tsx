@@ -16,9 +16,12 @@ export function InputSourceLabel({ source }: { source?: NativeInputSource }) {
       label = t("inputSource.agent", { identity: source.agent.agent_id });
       if (source.agent.exchange)
         label += ` · ${t(`inputSource.${source.agent.exchange.intent}`, { exchange: source.agent.exchange.exchange_id })}`;
-    } else if (source && "external" in source)
-      label = t("inputSource.external", { identity: source.external.identity });
-    else label = t("inputSource.unknown");
+    } else if (source && "external" in source) {
+      const identity = source.external.identity;
+      label = identity.startsWith("teamwork_")
+        ? t("inputSource.teamwork", { member: identity.slice("teamwork_".length) })
+        : t("inputSource.external", { identity });
+    } else label = t("inputSource.unknown");
   } catch {
     // A malformed already-projected block is shown explicitly without raw metadata.
     label = t("inputSource.unknown");

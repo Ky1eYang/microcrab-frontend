@@ -381,7 +381,7 @@ function AgentsPane({ projectId }: { projectId: string }) {
           data-testid="project-agent-upload"
           onClick={() => {
             void dispatch({ type: "DismissPopup" });
-            void dispatch({ type: "OpenDashboard", value: "settings/agents" });
+            void dispatch({ type: "OpenDashboard", value: "agents" });
           }}
         >
           {t("project.settings.agents.upload")}

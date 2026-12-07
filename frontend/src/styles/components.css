@@ -254,6 +254,14 @@
   line-height: 1;
 }
 
+.session-status-awaiting {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--warn);
+  line-height: 1;
+}
+
 .session-status-spinner {
   display: inline-flex;
   align-items: center;

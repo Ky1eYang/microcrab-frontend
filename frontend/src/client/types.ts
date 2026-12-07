@@ -54,6 +54,7 @@ export interface NativeSession {
   title: string;
   project_id: string | null;
   status: "idle" | "running" | "faulted" | "closed";
+  awaiting_interaction?: boolean;
   agent: string | null;
   /** Runtime-applied mode when the Server has scoped evidence. */
   mode: string | null;
@@ -1083,6 +1084,7 @@ export interface SessionView {
   hostKind?: string;
   reachable?: boolean | null;
   status: string;
+  awaitingInteraction?: boolean;
   agent?: string;
   mode?: string | null;
   model?: { id: string; providerId?: string; variant?: string | null } | null;

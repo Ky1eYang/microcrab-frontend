@@ -133,10 +133,12 @@ function TeamworkSettingsContent({
   const [pickerAlias, setPickerAlias] = useState("");
   const [pickerRoleSummary, setPickerRoleSummary] = useState("");
   const [optInConfirmed, setOptInConfirmed] = useState(false);
+  const [showAddMember, setShowAddMember] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
-  }, [initialTab]);
+    setShowAddMember(false);
+  }, [initialTab, teamwork?.id]);
 
   const dismiss = () => {
     if (!busy) void dispatch({ type: "DismissPopup" });
@@ -264,6 +266,7 @@ function TeamworkSettingsContent({
     ]);
     setPickerAlias("");
     setPickerRoleSummary("");
+    setShowAddMember(false);
   };
 
   const handleSaveMembers = async () => {
@@ -512,91 +515,112 @@ function TeamworkSettingsContent({
             ) : (
               <div className="teamwork-stack">
                 <div className="teamwork-card">
-                  <strong>{t("teamwork.members.addHeading")}</strong>
-                  <div className="teamwork-grid-2">
-                    <div className="teamwork-field">
-                      <label className="teamwork-field-label" htmlFor="tw-pick-project">
-                        {t("teamwork.members.project")}
-                      </label>
-                      <select
-                        id="tw-pick-project"
-                        className="teamwork-select"
-                        value={pickerProjectId}
-                        onChange={(e) => setPickerProjectId(e.target.value)}
-                      >
-                        {state.projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.id})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="teamwork-field">
-                      <label className="teamwork-field-label" htmlFor="tw-pick-session">
-                        {t("teamwork.members.session")}
-                      </label>
-                      <select
-                        id="tw-pick-session"
-                        className="teamwork-select"
-                        value={pickerSessionId}
-                        onChange={(e) => setPickerSessionId(e.target.value)}
-                      >
-                        {candidateSessions.length === 0 ? (
-                          <option value="">{t("teamwork.members.noSessions")}</option>
-                        ) : (
-                          candidateSessions.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.agent === "orchestrator" ? "[orchestrator] " : ""}
-                              {s.title || s.id}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="teamwork-grid-2">
-                    <div className="teamwork-field">
-                      <label className="teamwork-field-label" htmlFor="tw-pick-alias">
-                        {t("teamwork.members.alias")}
-                      </label>
-                      <input
-                        id="tw-pick-alias"
-                        className="teamwork-input"
-                        value={pickerAlias}
-                        placeholder="core-orch"
-                        onChange={(e) => setPickerAlias(e.target.value)}
-                      />
-                    </div>
-                    <div className="teamwork-field">
-                      <label className="teamwork-field-label" htmlFor="tw-pick-role">
-                        {t("teamwork.members.roleSummary")}
-                      </label>
-                      <input
-                        id="tw-pick-role"
-                        className="teamwork-input"
-                        value={pickerRoleSummary}
-                        placeholder={t("teamwork.members.rolePlaceholder")}
-                        onChange={(e) => setPickerRoleSummary(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <div className="teamwork-actions-end">
+                  <div className="teamwork-card-header-row">
+                    <strong>
+                      {t("teamwork.members.boundHeading", { count: draftMembers.length })}
+                    </strong>
                     <button
                       type="button"
-                      className="ghost-btn"
-                      data-testid="teamwork-add-member"
-                      onClick={handleAddMember}
+                      className="rail-sec-action-btn"
+                      title={t("teamwork.members.toggleAdd")}
+                      aria-label={t("teamwork.members.toggleAdd")}
+                      aria-expanded={showAddMember}
+                      data-testid="teamwork-toggle-add-member"
+                      onClick={() => setShowAddMember((v) => !v)}
                     >
-                      <Icon name="plus" size={14} />
-                      <span>{t("teamwork.members.add")}</span>
+                      <Icon name={showAddMember ? "close" : "plus"} size={14} />
                     </button>
                   </div>
-                </div>
-
-                <div className="teamwork-card">
-                  <strong>
-                    {t("teamwork.members.boundHeading", { count: draftMembers.length })}
-                  </strong>
+                  {showAddMember && (
+                    <div className="teamwork-stack" data-testid="teamwork-add-member-panel">
+                      <strong>{t("teamwork.members.addHeading")}</strong>
+                      <div className="teamwork-grid-2">
+                        <div className="teamwork-field">
+                          <label className="teamwork-field-label" htmlFor="tw-pick-project">
+                            {t("teamwork.members.project")}
+                          </label>
+                          <select
+                            id="tw-pick-project"
+                            className="teamwork-select"
+                            value={pickerProjectId}
+                            onChange={(e) => setPickerProjectId(e.target.value)}
+                          >
+                            {state.projects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.id})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="teamwork-field">
+                          <label className="teamwork-field-label" htmlFor="tw-pick-session">
+                            {t("teamwork.members.session")}
+                          </label>
+                          <select
+                            id="tw-pick-session"
+                            className="teamwork-select"
+                            value={pickerSessionId}
+                            onChange={(e) => setPickerSessionId(e.target.value)}
+                          >
+                            {candidateSessions.length === 0 ? (
+                              <option value="">{t("teamwork.members.noSessions")}</option>
+                            ) : (
+                              candidateSessions.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.agent === "orchestrator" ? "[orchestrator] " : ""}
+                                  {s.title || s.id}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="teamwork-grid-2">
+                        <div className="teamwork-field">
+                          <label className="teamwork-field-label" htmlFor="tw-pick-alias">
+                            {t("teamwork.members.alias")}
+                          </label>
+                          <input
+                            id="tw-pick-alias"
+                            className="teamwork-input"
+                            value={pickerAlias}
+                            placeholder="core-orch"
+                            onChange={(e) => setPickerAlias(e.target.value)}
+                          />
+                        </div>
+                        <div className="teamwork-field">
+                          <label className="teamwork-field-label" htmlFor="tw-pick-role">
+                            {t("teamwork.members.roleSummary")}
+                          </label>
+                          <input
+                            id="tw-pick-role"
+                            className="teamwork-input"
+                            value={pickerRoleSummary}
+                            placeholder={t("teamwork.members.rolePlaceholder")}
+                            onChange={(e) => setPickerRoleSummary(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="teamwork-actions-end">
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          onClick={() => setShowAddMember(false)}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          data-testid="teamwork-add-member"
+                          onClick={handleAddMember}
+                        >
+                          <Icon name="plus" size={14} />
+                          <span>{t("teamwork.members.add")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {draftMembers.length === 0 ? (
                     <span className="teamwork-member-sub">
                       {t("teamwork.members.empty")}

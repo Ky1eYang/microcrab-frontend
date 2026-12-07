@@ -4,6 +4,7 @@ export const DASHBOARD_TABS = [
   "keys",
   "logs",
   "plugins",
+  "agents",
   "settings",
 ] as const;
 
@@ -14,7 +15,6 @@ export type DashboardSubTab = "overview" | "cache";
 export const CONSOLE_SETTINGS_SECTIONS = [
   "providers",
   "defaults",
-  "agents",
   "preferences",
 ] as const;
 
@@ -42,6 +42,9 @@ export function parseDashboardPath(raw: string): DashboardLocation | null {
   const first = parts[0] ?? "dashboard";
   if (first === "settings") {
     const sec = parts[1];
+    if (sec === "agents") {
+      return { tab: "agents", subTab: "overview", settings: "providers" };
+    }
     const settings = VALID_SETTINGS.has(sec ?? "")
       ? (sec as ConsoleSettingsSection)
       : "providers";

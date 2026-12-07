@@ -337,6 +337,17 @@
   letter-spacing: 0.06em;
 }
 
+.rail-section-title-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
 .rail-section-header-actions {
   display: flex;
   align-items: center;
