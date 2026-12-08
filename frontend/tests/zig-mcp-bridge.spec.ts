@@ -1014,16 +1014,25 @@ test("real Zig negotiates supported protocols and empty notification ACKs, valid
   }
   const info = await describe(page);
   const callCount = dispatched(transport).length;
-  for (const args of [{}, { message: 2 }, { message: "ok", extra: true }]) {
-    const result = await attempt(page, {
-      action: "call",
-      pin: info.call_pin,
-      arguments: args,
-    });
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/argument|schema/i);
-    expect(dispatched(transport)).toHaveLength(callCount);
-  }
+  const nonObject = await attempt(page, {
+    action: "call",
+    pin: info.call_pin,
+    arguments: "not-an-object" as any,
+  });
+  expect(nonObject.ok).toBe(false);
+  expect(nonObject.error).toMatch(/argument|object/i);
+  expect(dispatched(transport)).toHaveLength(callCount);
+  // Object arguments pass through to the remote MCP server without local schema rejection.
+  const passthrough = await run(page, {
+    action: "call",
+    pin: info.call_pin,
+    arguments: { message: "ok", extra: true },
+  });
+  expect(passthrough).toEqual({
+    content: [{ type: "text", text: "echo result" }],
+  });
+  expect(dispatched(transport)).toHaveLength(callCount + 1);
+  const afterPassthroughCount = dispatched(transport).length;
   transport.schema = {
     ...transport.schema,
     properties: { message: { type: "string", minLength: 2 } },
@@ -1035,7 +1044,7 @@ test("real Zig negotiates supported protocols and empty notification ACKs, valid
   });
   expect(changedSchema.ok).toBe(false);
   expect(changedSchema.error).toMatch(/schema|pin|changed|stale/i);
-  expect(dispatched(transport)).toHaveLength(callCount);
+  expect(dispatched(transport)).toHaveLength(afterPassthroughCount);
   const refreshed = await describe(page);
   expect(refreshed.call_pin).not.toBe(info.call_pin);
   await configure(page, "ZIG-TRANSIENT-CREDENTIAL-replaced");
@@ -1048,7 +1057,7 @@ test("real Zig negotiates supported protocols and empty notification ACKs, valid
   expect(changedConfig.error).toMatch(
     /configuration|pin|changed|stale|rediscover/i,
   );
-  expect(dispatched(transport)).toHaveLength(callCount);
+  expect(dispatched(transport)).toHaveLength(afterPassthroughCount);
   const sidebar = await mountSidebar(page);
   expect(await sidebar.locator("body").textContent()).not.toContain(
     "ZIG-TRANSIENT-CREDENTIAL-",
@@ -1058,26 +1067,27 @@ test("real Zig negotiates supported protocols and empty notification ACKs, valid
   ).toBe(false);
 });
 
-test("real Zig rejects a reference to a non-schema value without trapping or dispatching and accepts a later valid call", async ({ page }) => {
+test("real Zig passes through arbitrary schema keywords like format and non-schema refs without trapping", async ({ page }) => {
   const transport = await remote(page);
   await setup(page);
   await configure(page);
   const validSchema = transport.schema;
-  transport.schema = { type: "object", $ref: "#/title", title: "x" };
-  const malformed = await describe(page);
+  transport.schema = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    $ref: "#/title",
+    title: "x",
+    properties: { count: { type: "integer", format: "uint32" } },
+  };
+  const custom = await describe(page);
   const count = dispatched(transport).length;
-  const rejected = await attempt(page, {
-    action: "call", pin: malformed.call_pin, arguments: { message: "blocked" },
-  });
-  expect(rejected.ok).toBe(false);
-  expect(rejected.error).toMatch(/schema|unsupported|reference/i);
-  expect(rejected.error).not.toMatch(/trap|unreachable|deadline/i);
-  expect(dispatched(transport)).toHaveLength(count);
+  expect(await run(page, { action: "call", pin: custom.call_pin, arguments: { count: 1 } })).toEqual({ content: [{ type: "text", text: "echo result" }] });
+  expect(dispatched(transport)).toHaveLength(count + 1);
   expect(await page.evaluate(() => (window as any).zigMcp.registry.getSnapshot().find((entry: any) => entry.manifest.id === "microcrab.mcp-bridge").status)).toBe("ready");
   transport.schema = validSchema;
   const valid = await describe(page);
   expect(await run(page, { action: "call", pin: valid.call_pin, arguments: { message: "recovered" } })).toEqual({ content: [{ type: "text", text: "echo result" }] });
-  expect(dispatched(transport)).toHaveLength(count + 1);
+  expect(dispatched(transport)).toHaveLength(count + 2);
 });
 
 test("real Zig rejects mismatched RPC identities, unsupported protocol and oversized durable output with concrete errors", async ({
@@ -1438,4 +1448,70 @@ test("real Zig history retains 128 current-session calls in ten-row pages and ex
     )
     .toBe(1);
   expect(dispatched(transport)).toHaveLength(130);
+});
+
+test("real Zig settings UI supports Bearer dropdown, saved credential indicator, editor auto-close, and per-item probe errors", async ({
+  page,
+}) => {
+  await page.route("https://zig-mcp.example.test/**", async (route: Route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-headers":
+            "authorization, content-type, mcp-session-id, mcp-protocol-version",
+        },
+      });
+      return;
+    }
+    const auth = route.request().headers().authorization;
+    if (auth !== "Bearer raw-secret-token") {
+      await route.fulfill({ status: 401, body: "unauthorized" });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: {
+        "access-control-allow-origin": "*",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: (route.request().postDataJSON() as Rpc).id,
+        result: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          serverInfo: { name: "fixture", version: "1.0" },
+        },
+      }),
+    });
+  });
+  const frame = await setup(page);
+  await frame.getByTestId("add-server").click();
+  await expect(frame.getByTestId("server-editor")).toBeVisible();
+  await frame.getByTestId("server-id").fill("auth-check");
+  await frame.getByTestId("server-endpoint").fill(endpoint);
+  await frame.getByTestId("server-auth-mode").selectOption("raw");
+  await frame.getByTestId("server-authorization").fill("wrong-token");
+  await frame.getByTestId("save-config").click();
+
+  await expect(frame.getByTestId("server-editor")).toBeHidden();
+  await expect(frame.getByTestId("server-row")).toHaveCount(1);
+  await expect(frame.getByTestId("server-row")).toContainText("Credential saved (Header)");
+
+  await frame.getByTestId("test-connection").click();
+  await expect(frame.getByTestId("server-row").getByTestId("server-error")).toContainText(
+    "HTTP 401",
+  );
+  await expect(frame.locator("#settings-error")).toBeHidden();
+
+  await frame.getByTestId("edit-server").click();
+  await expect(frame.getByTestId("server-editor")).toBeVisible();
+  await frame.getByTestId("server-auth-mode").selectOption("bearer");
+  await frame.getByTestId("server-authorization").fill("raw-secret-token");
+  await frame.getByTestId("save-config").click();
+  await expect(frame.getByTestId("server-editor")).toBeHidden();
+  await expect(frame.getByTestId("server-row")).toContainText("Credential saved (Bearer)");
 });
