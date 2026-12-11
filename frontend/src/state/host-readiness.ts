@@ -58,7 +58,11 @@ export function projectHostSnapshot(view: NativeHostState, projectId: string, pr
     ? view.connection_generation : view.readiness?.connection_generation;
   if (generation !== undefined && generation !== null &&
       (typeof generation !== "string" || !generation)) invalid();
-  const native = carrier === "server_direct_grpc" || carrier === "server_direct_outbound" || carrier === "browser_relay";
+  const native =
+    carrier === "server_direct_grpc" ||
+    carrier === "server_direct_outbound" ||
+    carrier === "server_direct_ssh" ||
+    carrier === "browser_relay";
   let descriptor: ObservedHostDescriptor | undefined;
   if (carrier !== undefined) {
     if ((!native && carrier !== "detached" && carrier !== "embedded") ||

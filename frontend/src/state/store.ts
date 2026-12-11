@@ -127,6 +127,7 @@ import {
 } from "../client/dashboard-route";
 import { savePreference } from "../client/storage";
 import {
+  applyAccent,
   applyTheme,
   watchSystemTheme,
 } from "../client/theme";
@@ -415,6 +416,7 @@ export class AppStore {
     getClientTools: () => this.clientTools,
     getSessionSocket: () => this.sessionSocket,
     getApi: () => this.api,
+    supports: (method) => this.supports(method),
     resetRoundLimits: (parent) => this.roundLimits.reset(parent),
     toast: (text, kind) => this.toast(text, kind),
   });
@@ -816,6 +818,7 @@ export class AppStore {
     if (this.started) return;
     this.started = true;
     this.applyTheme(this.state.theme);
+    this.applyAccent(this.state.accent);
     const resolvedLocale = syncLocaleFromPreference(this.state.locale);
     if (resolvedLocale !== this.state.resolvedLocale) {
       this.state = { ...this.state, resolvedLocale };
@@ -875,6 +878,10 @@ export class AppStore {
       resolvedTheme !== this.state.resolvedTheme
     )
       this.update({ theme: preference, resolvedTheme });
+  }
+  private applyAccent(preset: AppState["accent"]) {
+    const accent = applyAccent(preset);
+    if (accent !== this.state.accent) this.update({ accent });
   }
   private dashboardReturnPath: string | null = null;
   private showDashboard(destination: DashboardLocation, previousHash?: string) {
@@ -1377,6 +1384,12 @@ export class AppStore {
         : ({ items: [] } as NativeModelCatalog);
     const sessions =
       results[2].status === "fulfilled" ? results[2].value : null;
+    void this.api
+      .listTeamworks()
+      .then((res) => {
+        if (current()) this.update({ teamworks: res.items });
+      })
+      .catch(() => {});
     traceEvent("bootstrap.catalogs", {
       interactionId,
       outcome: results.every((r) => r.status === "fulfilled")
@@ -3446,6 +3459,7 @@ export class AppStore {
       deleteRetryRequest: (sessionId: string) =>
         this.inboxTurn.deleteRetryRequest(sessionId),
       applyTheme: (preference: AppState["theme"]) => this.applyTheme(preference),
+      applyAccent: (preset: AppState["accent"]) => this.applyAccent(preset),
       syncAccountPreferencesPatch: (patch: {
         theme?: AppState["theme"];
         locale?: AppState["locale"];
@@ -3547,6 +3561,8 @@ export class AppStore {
             action.decision,
             action.userReason,
           );
+        case "AlwaysAllowPermission":
+          return await this.permissions.alwaysAllow(action.requestId);
         case "RefreshPermissions":
           return await this.permissions.refresh();
         case "FocusPermissionPanel":
@@ -3690,6 +3706,10 @@ export class AppStore {
               action.endpoint,
               action.pairingToken,
               action.transport,
+              "action:connect_host",
+              true,
+              false,
+              action.ssh,
             );
             if (!current()) return;
             if (!descriptor) throw Error(t("hostDlg.incomplete"));
@@ -3753,6 +3773,10 @@ export class AppStore {
             action.endpoint,
             action.pairingToken?.trim() || undefined,
             action.transport,
+            "action:connect_host",
+            true,
+            false,
+            action.ssh,
           );
         case "DisconnectHost": {
           if (
@@ -4283,10 +4307,36 @@ export class AppStore {
           this.toast(t("toast.interruptRequested"), "success");
           return;
         }
+        case "RefreshProjects": {
+          const cycle = this.lifecycle;
+          const listed = await this.call<{ items: NativeProject[] }>(
+            "project.list",
+            {},
+            undefined,
+          );
+          if (cycle !== this.lifecycle) return;
+          this.update({
+            projects: listed.items,
+            knownProjects: listed.items.map((p) => ({ ...p, path: p.root })),
+          });
+          return listed.items;
+        }
         case "RefreshSessions": {
           await this.reloadSessions();
           return;
         }
+        case "SshConfigHosts":
+          return this.api.sshConfigHosts();
+        case "SshEnsureKeypair":
+          return this.api.sshEnsureKeypair();
+        case "SshRemoveKnownHost":
+          return this.api.sshRemoveKnownHost(action.host, action.port);
+        case "SshSaveVaultProfile":
+          return this.api.sshSaveVaultProfile(action.profile);
+        case "SshDeleteVaultProfile":
+          return this.api.sshDeleteVaultProfile(action.id);
+        case "SshDeleteVaultKey":
+          return this.api.sshDeleteVaultKey(action.id);
         default:
           // TODO(native-ui-actions): map remaining inherited actions to capability-owned APIs.
           throw new CommandError(
@@ -4305,6 +4355,12 @@ export class AppStore {
           "SettingsRequest",
           "LoadSessionPermissions",
           "SaveSessionPermissions",
+          "SshConfigHosts",
+          "SshEnsureKeypair",
+          "SshRemoveKnownHost",
+          "SshSaveVaultProfile",
+          "SshDeleteVaultProfile",
+          "SshDeleteVaultKey",
         ].includes(action.type)
       )
         throw error;

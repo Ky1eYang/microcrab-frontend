@@ -73,19 +73,34 @@ function extractText(node: any): string {
   return "";
 }
 
-export function CodeBlock({
-  language = "text",
-  children,
-  visual = false,
-  rawSource,
-  chartInteractions,
-}: {
+type CodeBlockProps = {
   language?: string;
   children: any;
   visual?: boolean;
   rawSource?: string;
   chartInteractions?: ChartInteractions;
-}) {
+};
+
+function areCodeBlockPropsEqual(prev: CodeBlockProps, next: CodeBlockProps) {
+  if (
+    prev.language !== next.language ||
+    prev.visual !== next.visual ||
+    prev.chartInteractions !== next.chartInteractions
+  ) {
+    return false;
+  }
+  const prevText = prev.rawSource ?? extractText(prev.children);
+  const nextText = next.rawSource ?? extractText(next.children);
+  return prevText === nextText;
+}
+
+export const CodeBlock = memo(function CodeBlock({
+  language = "text",
+  children,
+  visual = false,
+  rawSource,
+  chartInteractions,
+}: CodeBlockProps) {
   const localInteractions = useRef<ChartInteractions | null>(null);
   if (!localInteractions.current)
     localInteractions.current = new ChartInteractions();
@@ -211,12 +226,17 @@ export function CodeBlock({
       )}
     </div>
   );
-}
+}, areCodeBlockPropsEqual);
 
 export type RichMarkdownContext = { streaming: boolean };
-const RichContext = createContext<{ text: string; enabled: boolean }>({
+const RichContext = createContext<{
+  text: string;
+  richAllowed: boolean;
+  streaming: boolean;
+}>({
   text: "",
-  enabled: false,
+  richAllowed: false,
+  streaming: false,
 });
 function mathProperties(options: { source: string }) {
   return (tree: any) => {
@@ -288,7 +308,7 @@ const markdownComponents: Components = {
     return (
       <CodeBlock
         language={lang}
-        visual={context.enabled && closed}
+        visual={context.richAllowed && closed}
         rawSource={visualLanguage(lang) ? body : undefined}
       >
         {codeContent}
@@ -452,8 +472,13 @@ export const Markdown = memo(function Markdown({
   );
   const apiBase = useAppSelector((state) => state.apiBase);
   const sessionId = useAppSelector((state) => state.sessionId ?? undefined);
-  const enabled = !!rich && !rich.streaming;
-  const context = useMemo(() => ({ text, enabled }), [text, enabled]);
+  const richAllowed = !!rich;
+  const streaming = !!rich?.streaming;
+  const finalizedRich = richAllowed && !streaming;
+  const context = useMemo(
+    () => ({ text, richAllowed, streaming }),
+    [text, richAllowed, streaming],
+  );
   const components = useMemo(() => {
     const base =
       questionImages && allowImages
@@ -470,13 +495,13 @@ export const Markdown = memo(function Markdown({
       remarkGfm,
       headingAttributes,
       refDestinations,
-      [markdownExtensions, { source: text, rich: enabled }],
+      [markdownExtensions, { source: text, rich: finalizedRich }],
     ];
-    if (enabled) result.push(remarkMath, [mathProperties, { source: text }]);
+    if (finalizedRich) result.push(remarkMath, [mathProperties, { source: text }]);
     if ((citation || questionImages) && allowImages)
       result.push(citationDestinations);
     return result;
-  }, [enabled, text, citation, questionImages, allowImages]);
+  }, [finalizedRich, text, citation, questionImages, allowImages]);
   return (
     <RichContext.Provider value={context}>
       <div className="markdown-body markdown-content">

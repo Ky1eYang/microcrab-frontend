@@ -113,7 +113,14 @@ export class PluginStore {
           if (!request.result.objectStoreNames.contains(name))
             request.result.createObjectStore(name);
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          this.db = undefined;
+        };
+        resolve(db);
+      };
       request.onerror = () =>
         reject(
           new Error(`plugin IndexedDB open failed: ${request.error?.message}`),

@@ -351,6 +351,43 @@ function AgentsPane({ projectId }: { projectId: string }) {
                     </ul>
                   </details>
                 )}
+                {agent.prompt_overrides &&
+                  Object.entries(agent.prompt_overrides).some(
+                    ([, v]) => typeof v === "string" && v.length > 0,
+                  ) && (
+                    <details
+                      className="project-agent-mode-details"
+                      data-testid={`project-agent-prompt-overrides-${agent.name}`}
+                    >
+                      <summary>
+                        {t("promptSettings.agentOverrides")}
+                        {agent.prompt_overrides.action_review && (
+                          <span className="badge badge-warn">
+                            {t("promptSettings.actionReviewOverrideWarning")}
+                          </span>
+                        )}
+                      </summary>
+                      <ul>
+                        {(
+                          [
+                            ["compact", "compact_template"],
+                            ["auto_compact", "auto_compact_template"],
+                            ["rename", "rename_template"],
+                            ["action_review", "action_review_template"],
+                          ] as const
+                        ).map(([key, field]) => {
+                          const body = agent.prompt_overrides?.[key];
+                          if (!body) return null;
+                          return (
+                            <li key={key}>
+                              <strong>{t(`promptSettings.${field}`)}</strong>
+                              <pre className="monospace-text">{body}</pre>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </details>
+                  )}
                 {current && (
                   <span className="project-agent-current">
                     {t("project.settings.agents.current")}
@@ -374,14 +411,15 @@ function AgentsPane({ projectId }: { projectId: string }) {
           );
         })}
       </div>
-      {/* TODO(T3): WASM agent upload / install API. */}
       <div className="settings-actions-row">
         <button
           type="button"
           className="ghost-btn"
           data-testid="project-agent-upload"
-          disabled
-          title={t("errors.todo.T3")}
+          onClick={() => {
+            void dispatch({ type: "DismissPopup" });
+            void dispatch({ type: "OpenDashboard", value: "agents" });
+          }}
         >
           {t("project.settings.agents.upload")}
         </button>

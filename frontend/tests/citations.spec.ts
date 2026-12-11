@@ -26,6 +26,8 @@ async function mount(page: Page, text: string, scoped = true) {
         await import("/node_modules/.vite/deps/react-dom_client.js");
       const { Markdown } = await import("/src/features/views.tsx");
       const { ApiClient } = await import("/src/client/api.ts");
+      const { AppProvider, AppStore } = await import("/src/state/index.ts");
+      AppStore.prototype.start = () => {};
       const api = new ApiClient(location.origin + "/");
       const fixture: any = {
         root: ReactDOM.createRoot(document.querySelector("#root")!),
@@ -60,11 +62,15 @@ async function mount(page: Page, text: string, scoped = true) {
       };
       fixture.render = (next = text, scope = scoped) =>
         fixture.root.render(
-          React.createElement(Markdown, {
-            text: next,
-            allowImages: scope,
-            citation: scope ? fixture.scope : undefined,
-          }),
+          React.createElement(
+            AppProvider,
+            null,
+            React.createElement(Markdown, {
+              text: next,
+              allowImages: scope,
+              citation: scope ? fixture.scope : undefined,
+            }),
+          ),
         );
       fixture.render();
     },
@@ -187,46 +193,96 @@ test("citation grammar decodes once and AST handles references while excluding p
   expect(await page.evaluate(() => (window as any).citations.reads)).toBe(0);
 });
 
-test("click downloads current bytes, raster opens shared keyboard lightbox, and cleanup preserves sidebar", async ({
+test("binary downloads directly, text/markdown/code preview in lightbox with header download, and cleanup preserves sidebar", async ({
   page,
 }) => {
   await fixture(page);
   await page.route("**/api/v1/sessions/s1/files/**", (route) => {
     const href = new URL(route.request().url()).searchParams.get("href");
-    return href === "picture.any"
-      ? route.fulfill({
-          contentType: "image/png",
-          body: Buffer.from(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7S8AAAAASUVORK5CYII=",
-            "base64",
-          ),
-        })
-      : route.fulfill({
-          contentType: "application/octet-stream",
-          body: "current bytes",
-        });
+    if (href === "picture.any") {
+      return route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7S8AAAAASUVORK5CYII=",
+          "base64",
+        ),
+      });
+    }
+    if (href === "notes.md") {
+      return route.fulfill({
+        contentType: "text/markdown",
+        body: "# Heading\n\n- item one",
+      });
+    }
+    if (href === "app.ts") {
+      return route.fulfill({
+        contentType: "application/octet-stream",
+        body: "export const ok = true;\n",
+      });
+    }
+    if (href === "report.txt") {
+      return route.fulfill({
+        contentType: "application/octet-stream",
+        body: "current bytes",
+      });
+    }
+    return route.fulfill({
+      contentType: "application/octet-stream",
+      body: Buffer.from([0x00, 0x01, 0xff, 0xfe]),
+    });
   });
   await mount(
     page,
-    "[report](report.txt) ![picture](picture.any) ![external](https://external.invalid/eager.png)",
+    "[bundle](bundle.bin) [report](report.txt) [notes](notes.md) [code](app.ts) ![picture](picture.any) ![external](https://external.invalid/eager.png)",
   );
-  await expect(page.getByTestId("file-citation")).toHaveCount(2);
+  await expect(page.getByTestId("file-citation")).toHaveCount(5);
   expect(await page.evaluate(() => (window as any).citations.reads)).toBe(0);
   await expect(page.locator("img")).toHaveCount(0);
-  const downloaded = page.waitForEvent("download");
+
+  // Binary suffix still downloads directly without opening a preview dialog.
+  const binDownload = page.waitForEvent("download");
+  await page.getByTestId("file-citation").filter({ hasText: "bundle" }).click();
+  expect((await binDownload).suggestedFilename()).toBe("bundle.bin");
+  await expect(page.getByTestId("citation-lightbox")).toHaveCount(0);
+
+  // Markdown citation opens in the shared lightbox with rendered markdown and header download icon.
+  await page.getByTestId("file-citation").filter({ hasText: "notes" }).click();
+  const lightbox = page.getByTestId("citation-lightbox");
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox).toHaveAttribute("data-kind", "markdown");
+  await expect(lightbox.locator(".content-markdown h1")).toHaveText("Heading");
+  const mdDownload = page.waitForEvent("download");
+  await page.getByTestId("citation-download").click();
+  expect((await mdDownload).suggestedFilename()).toBe("notes.md");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("content-dialog")).toHaveCount(0);
+
+  // Plain text and code files preview inline with header download icon.
   await page.getByTestId("file-citation").filter({ hasText: "report" }).click();
-  expect((await downloaded).suggestedFilename()).toBe("report.txt");
+  await expect(lightbox).toHaveAttribute("data-kind", "code");
+  await expect(lightbox).toContainText("current bytes");
+  await expect(page.getByTestId("citation-download")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("file-citation").filter({ hasText: "code" }).click();
+  await expect(lightbox).toHaveAttribute("data-kind", "code");
+  await expect(lightbox).toContainText("export const ok = true;");
+  await page.keyboard.press("Escape");
+
+  // Image citation opens keyboard lightbox with header download icon and revokes URLs on unmount.
   const picture = page
     .getByTestId("file-citation")
     .filter({ hasText: "picture" });
   await picture.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("citation-lightbox")).toBeVisible();
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox).toHaveAttribute("data-kind", "image");
+  await expect(page.getByTestId("citation-download")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("content-dialog")).toHaveCount(0);
   await expect(picture).toBeFocused();
   await picture.click();
-  await expect(page.getByTestId("citation-lightbox")).toBeVisible();
+  await expect(lightbox).toBeVisible();
   await page.evaluate(() => (window as any).citations.root.unmount());
   expect(
     await page.evaluate(() => {

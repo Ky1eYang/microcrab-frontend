@@ -1,5 +1,5 @@
 import type { NativeWireError } from "./failure";
-import type { ResolvedTheme, ThemePreference } from "./theme";
+import type { AccentPreset, ResolvedTheme, ThemePreference } from "./theme";
 import type { LocalePreference, ResolvedLocale } from "../i18n/locale";
 import type { BrowserAuthSession } from "./auth";
 import type { Question } from "./client-tools";
@@ -54,6 +54,7 @@ export interface NativeSession {
   title: string;
   project_id: string | null;
   status: "idle" | "running" | "faulted" | "closed";
+  awaiting_interaction?: boolean;
   agent: string | null;
   /** Runtime-applied mode when the Server has scoped evidence. */
   mode: string | null;
@@ -306,12 +307,17 @@ export interface PermissionProposalView extends PermissionProposal {
   serverClockOffsetMs?: number;
   localDeadlineMs?: number;
 }
+export interface ConditionalConfirmationContext {
+  claim: string;
+  reason: string;
+}
 export interface PermissionRequest {
   presentation?: ToolPresentation;
   phase?: "waiting_user" | "review_grace";
   controller_id?: number;
   owning_session_id?: string;
   review?: { action: "allow" | "deny"; reason: string };
+  confirmation?: ConditionalConfirmationContext;
   request_id: string;
   parent_session_id: string;
   session_id: string;
@@ -420,6 +426,7 @@ export interface PermissionRequestView extends PermissionRequest {
   disabled: boolean;
   observer: boolean;
   submitting: boolean;
+  canAlwaysAllow?: boolean;
   serverClockOffsetMs?: number;
   localDeadlineMs?: number;
 }
@@ -1032,7 +1039,21 @@ export interface NativeProject {
   host_id?: string;
   workspace_id?: string;
   host_connected?: boolean;
+  provisional?: boolean;
   status?: "online" | "offline" | string;
+}
+export interface AgentPromptOverrides {
+  compact?: string;
+  auto_compact?: string;
+  rename?: string;
+  action_review?: string;
+}
+export type PromptTemplateSource = "default" | "agent" | "session";
+export interface PromptProvenance {
+  compact: PromptTemplateSource;
+  auto_compact: PromptTemplateSource;
+  rename: PromptTemplateSource;
+  action_review: PromptTemplateSource;
 }
 export interface AgentInfo {
   component?: string;
@@ -1043,6 +1064,7 @@ export interface AgentInfo {
     prompt?: string;
     [key: string]: unknown;
   }[];
+  prompt_overrides?: AgentPromptOverrides;
   [key: string]: unknown;
 }
 export interface ModelChoice {
@@ -1082,6 +1104,7 @@ export interface SessionView {
   hostKind?: string;
   reachable?: boolean | null;
   status: string;
+  awaitingInteraction?: boolean;
   agent?: string;
   mode?: string | null;
   model?: { id: string; providerId?: string; variant?: string | null } | null;
@@ -1325,13 +1348,19 @@ export type PopupState =
   | { type: "none"; pending?: boolean }
   | {
       type: "settings";
-      tab: "backend" | "client-tools" | "appearance" | "session-config" | string;
+      tab: "backend" | "appearance" | "session-config" | "storage" | string;
       pending?: boolean;
     }
   | {
       type: "projectSettings";
       projectId: string;
       tab: string;
+      pending?: boolean;
+    }
+  | {
+      type: "teamworkSettings";
+      teamworkId: string | null;
+      tab: "general" | "members" | "agent";
       pending?: boolean;
     }
   | {
@@ -1423,6 +1452,7 @@ export type AppAction =
       decision: "allow" | "deny" | string;
       userReason?: string;
     }
+  | { type: "AlwaysAllowPermission"; requestId: string }
   | { type: "RefreshPermissions" }
   | { type: "FocusPermissionPanel"; requestKey?: string }
   | { type: "LoadChildPermission"; childId: string }
@@ -1481,7 +1511,8 @@ export type AppAction =
       root?: string;
       endpoint?: string;
       pairingToken?: string;
-      transport?: "relay" | "grpc";
+      transport?: "relay" | "grpc" | "ssh";
+      ssh?: import("./host").SshConnectParams;
     }
   | { type: "RefreshHostState"; projectId?: string; reconcile?: boolean }
   | { type: "ReconnectBrowserHost"; projectId?: string }
@@ -1491,9 +1522,19 @@ export type AppAction =
       projectId: string;
       endpoint?: string;
       pairingToken?: string;
-      transport?: "relay" | "grpc";
+      transport?: "relay" | "grpc" | "ssh";
+      ssh?: import("./host").SshConnectParams;
     }
   | { type: "DisconnectHost"; projectId?: string }
+  | { type: "SshConfigHosts" }
+  | { type: "SshEnsureKeypair" }
+  | { type: "SshRemoveKnownHost"; host: string; port?: number }
+  | {
+      type: "SshSaveVaultProfile";
+      profile: import("./host").SshSaveVaultProfileRequest;
+    }
+  | { type: "SshDeleteVaultProfile"; id: string }
+  | { type: "SshDeleteVaultKey"; id: string }
   | { type: "Login" }
   | { type: "Logout" }
   | { type: "Reconnect" }
@@ -1547,6 +1588,7 @@ export type AppAction =
   | { type: "SteerInput" }
   | { type: "Submit"; mode?: string }
   | { type: "Interrupt" }
+  | { type: "RefreshProjects" }
   | { type: "RefreshSessions" }
   | { type: "OpenMenu"; value: string }
   | { type: "CloseMenu" }
@@ -1601,6 +1643,7 @@ export type AppAction =
   | { type: "Checkpoint" }
   | { type: "ToggleTheme" }
   | { type: "SetTheme"; value: ThemePreference | string }
+  | { type: "SetAccent"; value: AccentPreset | string }
   | { type: "ToggleRail" }
   | { type: "FitPluginRail" }
   | { type: "ToggleRightRail" }
@@ -1624,13 +1667,32 @@ export type AppAction =
     }
   | { type: "OpenSettings" }
   | { type: "SetSettingsTab"; value: string }
-  | {
-      type: "OpenProjectSettings";
-      value?: string;
-      projectId?: string;
-      tab?: string;
-    }
+  | { type: "OpenProjectSettings"; value?: string; projectId?: string; tab?: string }
   | { type: "SetProjectSettingsTab"; value: string }
+  | {
+      type: "OpenTeamworkSettings";
+      teamworkId?: string | null;
+      tab?: "general" | "members" | "agent";
+    }
+  | { type: "SetTeamworkSettingsTab"; value: "general" | "members" | "agent" }
+  | { type: "RefreshTeamworks" }
+  | {
+      type: "CreateTeamwork";
+      payload: import("./teamworks").CreateTeamworkRequest;
+      attachAfter?: boolean;
+    }
+  | {
+      type: "UpdateTeamwork";
+      teamworkId: string;
+      payload: import("./teamworks").UpdateTeamworkRequest;
+    }
+  | {
+      type: "ReplaceTeamworkMembers";
+      teamworkId: string;
+      payload: import("./teamworks").ReplaceTeamworkMembersRequest;
+    }
+  | { type: "DeleteTeamwork"; teamworkId: string; deleteSession?: boolean }
+  | { type: "CloseTeamworkDialogue"; teamworkId: string; dialogueId: string; alias?: string }
   | { type: "SetLocale"; value: LocalePreference | string }
   | { type: "OpenSearch" }
   | { type: "SetSearchQuery"; value: string }
@@ -1699,8 +1761,8 @@ export interface AppState {
     serverOwned?: boolean;
     browserParticipant?: boolean;
     endpoint?: string;
-    transport?: "relay" | "grpc";
-    effectiveTransport?: "relay" | "grpc" | "outbound";
+    transport?: "relay" | "grpc" | "ssh";
+    effectiveTransport?: "relay" | "grpc" | "outbound" | "ssh";
     carrierMode?: ProjectHostCarrierMode;
     connectionGeneration?: string | null;
     descriptor?: ObservedHostDescriptor;
@@ -1775,6 +1837,7 @@ export interface AppState {
   menuSession: string | null;
   theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
+  accent: AccentPreset;
   locale: LocalePreference;
   resolvedLocale: ResolvedLocale;
   compactInflight: boolean;
@@ -1823,6 +1886,7 @@ export interface AppState {
   capabilities: Capabilities | null;
   agents: AgentInfo[];
   projects: NativeProject[];
+  teamworks: import("./teamworks").TeamworkView[];
   draftAgent: string;
   /** Exact component of a manually selected draft Agent. */
   draftAgentComponent?: string;

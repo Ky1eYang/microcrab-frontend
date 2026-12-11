@@ -128,23 +128,18 @@ test.describe("v0.4.11 visual consistency and detached interaction recovery", ()
     await expect(dark).toBeFocused();
     await expect(dark).toBeChecked();
 
-    // Client tool execution naming and openPlugins button
-    const navTab = dialog.getByRole("button", {
-      name: "Client tool execution",
+    // Client tool execution tab removed; Data and storage cache directory is present
+    await expect(
+      dialog.getByRole("button", { name: "Client tool execution", exact: true }),
+    ).toHaveCount(0);
+    const storageTab = dialog.getByRole("button", {
+      name: "Data and storage",
       exact: true,
     });
-    await expect(navTab).toBeVisible();
-    await navTab.click();
-    await expect(
-      dialog.getByRole("heading", { name: "Client tool execution" }),
-    ).toBeVisible();
-    const openPlugins = dialog.getByTestId("client-tools-open-plugins");
-    await expect(openPlugins).toHaveText(
-      "Open plugin settings for MCP connections",
-    );
-    await openPlugins.click();
-    await expect(dialog).toHaveCount(0);
-    await expect(page).toHaveURL(/#\/session\/s1\/plugins/);
+    await expect(storageTab).toBeVisible();
+    await storageTab.click();
+    await expect(dialog.getByTestId("settings-storage-panel")).toBeVisible();
+    await expect(dialog.getByTestId("settings-clear-ssh-cache")).toBeVisible();
   });
 
   test("5. tool policy accordion opens one tool at a time, preserves unsaved drafts, and scrolls cleanly at 390px and 1440px", async ({

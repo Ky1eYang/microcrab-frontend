@@ -49,6 +49,13 @@ function RequestItemBody({
   const localDeadline = value.localDeadlineMs ?? value.expires_at_ms;
   const expired = localDeadline <= now;
   const disabled = value.disabled || expired;
+  const alwaysAllowScope = value.canAlwaysAllow
+    ? t("permission.alwaysAllowScope", {
+        tool: value.tool,
+        agent: value.agent,
+        mode: value.mode,
+      })
+    : null;
 
   const submitDenyWithReason = async () => {
     const normalized = draftReason.replace(/\r\n/g, "\n").trim();
@@ -85,6 +92,27 @@ function RequestItemBody({
             : "permission.onceScope",
         )}
       </p>
+      {alwaysAllowScope && (
+        <p className="flow-card-meta" data-testid="permission-always-allow-scope">
+          {alwaysAllowScope}
+        </p>
+      )}
+      {value.confirmation && (
+        <div
+          className="inline-notice"
+          role="status"
+          data-testid="permission-confirmation-context"
+          data-claim={value.confirmation.claim}
+        >
+          <strong>{t("permission.confirmationHeading")}</strong>
+          <p>{value.confirmation.reason}</p>
+          <p className="flow-card-meta">
+            {t("permission.confirmationClaim", {
+              claim: value.confirmation.claim,
+            })}
+          </p>
+        </div>
+      )}
       {value.review && (
         <p
           className="inline-notice"
@@ -231,6 +259,23 @@ function RequestItemBody({
         >
           {t("permission.allowOnce")}
         </button>
+        {value.canAlwaysAllow && (
+          <button
+            className="ghost-btn"
+            type="button"
+            disabled={disabled}
+            title={alwaysAllowScope ?? undefined}
+            data-testid="permission-always-allow-btn"
+            onClick={() =>
+              dispatch({
+                type: "AlwaysAllowPermission",
+                requestId: value.request_id,
+              })
+            }
+          >
+            {t("permission.alwaysAllow")}
+          </button>
+        )}
         <button
           className="ghost-btn"
           type="button"

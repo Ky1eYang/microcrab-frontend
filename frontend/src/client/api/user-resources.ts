@@ -27,7 +27,28 @@ import {
   type CitationRequest,
 } from "../citations";
 import { CommandError } from "../errors";
+import {
+  teamworkCloseDialoguePath,
+  teamworkListPath,
+  teamworkMembersPath,
+  teamworkPath,
+  type CreateTeamworkRequest,
+  type ReplaceTeamworkMembersRequest,
+  type TeamworkView,
+  type UpdateTeamworkRequest,
+} from "../teamworks";
 import type { NativeChildDetail } from "../types";
+import {
+  userAgentPath,
+  userAgentProbePath,
+  userAgentsPath,
+  userAgentsProbePath,
+  type UserAgentDeleteResponse,
+  type UserAgentProbeOneResponse,
+  type UserAgentsListResponse,
+  type UserAgentToggleResponse,
+  type UserAgentUploadResponse,
+} from "../user-agents";
 import { MAX_PENDING, type HttpCall } from "./routes";
 
 export interface UserResourceClientDeps {
@@ -705,6 +726,225 @@ export class UserResourceClient {
       undefined,
       signal,
       true,
+    );
+  }
+
+  async listTeamworks(signal?: AbortSignal): Promise<{ items: TeamworkView[] }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<{ items: TeamworkView[] }>(
+      this.deps.url(teamworkListPath()),
+      "GET",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async getTeamwork(teamworkId: string, signal?: AbortSignal): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkPath(teamworkId)),
+      "GET",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async createTeamwork(
+    payload: CreateTeamworkRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkListPath()),
+      "POST",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async updateTeamwork(
+    teamworkId: string,
+    payload: UpdateTeamworkRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkPath(teamworkId)),
+      "PATCH",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async replaceTeamworkMembers(
+    teamworkId: string,
+    payload: ReplaceTeamworkMembersRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<TeamworkView>(
+      this.deps.url(teamworkMembersPath(teamworkId)),
+      "PUT",
+      JSON.stringify(payload),
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async deleteTeamwork(
+    teamworkId: string,
+    deleteSession = false,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: boolean; teamwork_id: string }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    const suffix = deleteSession ? "?delete_session=true" : "";
+    return this.deps.http<{ deleted: boolean; teamwork_id: string }>(
+      this.deps.url(`${teamworkPath(teamworkId)}${suffix}`),
+      "DELETE",
+      undefined,
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async closeTeamworkDialogue(
+    teamworkId: string,
+    dialogueId: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<{ closed: boolean; dialogue_id: string }> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<{ closed: boolean; dialogue_id: string }>(
+      this.deps.url(teamworkCloseDialoguePath(teamworkId, dialogueId)),
+      "POST",
+      alias ? JSON.stringify({ alias }) : "{}",
+      30000,
+      "application/json",
+      undefined,
+      undefined,
+      signal,
+    );
+  }
+
+  async listUserAgents(
+    userId: string,
+    projectId?: string,
+  ): Promise<UserAgentsListResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentsListResponse>(
+      this.deps.url(userAgentsPath(userId, { projectId })),
+      "GET",
+      undefined,
+      30000,
+    );
+  }
+
+  async probeUserAgents(
+    userId: string,
+    projectId?: string,
+  ): Promise<UserAgentsListResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentsListResponse>(
+      this.deps.url(userAgentsProbePath(userId, projectId)),
+      "POST",
+      "{}",
+      60000,
+      "application/json",
+    );
+  }
+
+  async probeUserAgent(
+    userId: string,
+    digest: string,
+    projectId?: string,
+  ): Promise<UserAgentProbeOneResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentProbeOneResponse>(
+      this.deps.url(userAgentProbePath(userId, digest, projectId)),
+      "POST",
+      "{}",
+      60000,
+      "application/json",
+    );
+  }
+
+  async uploadUserAgent(
+    userId: string,
+    file: File,
+    projectId?: string,
+  ): Promise<UserAgentUploadResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentUploadResponse>(
+      this.deps.url(
+        userAgentsPath(userId, { filename: file.name, projectId }),
+      ),
+      "POST",
+      file,
+      120000,
+      "application/wasm",
+    );
+  }
+
+  async setUserAgentEnabled(
+    userId: string,
+    digest: string,
+    enabled: boolean,
+  ): Promise<UserAgentToggleResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentToggleResponse>(
+      this.deps.url(userAgentPath(userId, digest)),
+      "PATCH",
+      JSON.stringify({ enabled }),
+      30000,
+      "application/json",
+    );
+  }
+
+  async deleteUserAgent(
+    userId: string,
+    digest: string,
+  ): Promise<UserAgentDeleteResponse> {
+    if (this.deps.pendingCount() >= MAX_PENDING)
+      throw new CommandError("overloaded", "Too many pending requests");
+    return this.deps.http<UserAgentDeleteResponse>(
+      this.deps.url(userAgentPath(userId, digest)),
+      "DELETE",
+      undefined,
+      30000,
     );
   }
 }

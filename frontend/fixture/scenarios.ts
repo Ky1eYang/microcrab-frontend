@@ -343,49 +343,6 @@ export const SCENARIOS: Record<string, Scenario> = {
       await fill('[data-testid="composer"] textarea', "/comp");
     },
   },
-  "client-tools-error": {
-    title:
-      "Settings › Client tools: failed execution with concrete Host diagnostics",
-    stage: async (page) => {
-      const b = await plain(page);
-      b.snapshot().executions = [
-        {
-          execution_id: 23,
-          session_id: "s1",
-          call_id: "fixture-client-error",
-          tool: "question",
-          agent: "coding",
-          mode: "plan",
-          status: "failed",
-          capabilities: { input: false },
-          failure: {
-            kind: "failed",
-            code: "unavailable",
-            message: "Question interaction unavailable",
-            retryable: false,
-          },
-          diagnostic: {
-            code: "unavailable",
-            layer: "host",
-            phase: "execution",
-            effects: "none",
-          },
-        },
-      ];
-      return b;
-    },
-    steps: async () => {
-      await connectHost();
-      await click(".user-card-btn");
-      await clickText("body", /^(设置|Settings)$/);
-      await clickText(".settings-dialog", /^(客户端工具|Client tools)$/);
-      await waitFor('[data-testid="execution-23"][data-status="failed"]');
-      await waitText(
-        ".client-tools-settings",
-        /Question interaction unavailable/,
-      );
-    },
-  },
   settings: {
     title: "Settings dialog (switch tabs freely)",
     stage: plain,

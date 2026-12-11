@@ -151,14 +151,14 @@
 
 .plugin-node-button.active,
 .plugin-node-button[aria-pressed="true"] {
-  background: var(--bg-muted, rgba(255, 255, 255, 0.08));
-  border-color: var(--accent, #60a5fa);
-  color: var(--accent, #60a5fa);
+  background: var(--bg-muted);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .plugin-node-button.active > svg,
 .plugin-node-button[aria-pressed="true"] > svg {
-  color: var(--accent, #60a5fa);
+  color: var(--accent);
 }
 
 .plugin-node-notice {

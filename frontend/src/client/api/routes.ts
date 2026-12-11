@@ -215,7 +215,7 @@ export interface HostAttachResult {
   descriptor: HostDescriptor;
   connection_generation?: string | null;
   observed_existing?: boolean;
-  transport?: "grpc" | "outbound_wss";
+  transport?: "grpc" | "outbound_wss" | "ssh";
   relay_release?: HostRelayRelease;
   status?: string;
   existing_project_id?: string;

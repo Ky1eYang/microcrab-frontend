@@ -18,6 +18,7 @@ const ITEMS: NavItem[] = [
   { id: "keys", labelKey: "console.nav.keys", icon: <Icon name="key" size={15} /> },
   { id: "logs", labelKey: "console.nav.logs", icon: <Icon name="history" size={15} /> },
   { id: "plugins", labelKey: "console.nav.plugins", icon: <Icon name="plugins" size={15} /> },
+  { id: "agents", labelKey: "console.nav.agents", icon: <Icon name="bot" size={15} /> },
   { id: "settings", labelKey: "console.nav.settings", icon: <Icon name="settings" size={15} /> },
 ];
 

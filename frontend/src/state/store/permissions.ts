@@ -1,13 +1,20 @@
 import { CommandError, type ApiClient } from "../../client/api";
 import type { ClientToolController } from "../../client/client-tool-controller";
 import { retainPermissionDecisions } from "../../client/permission-decisions";
+import {
+  canAlwaysAllowPermission,
+  setSimpleToolRule,
+  setSimpleToolRuleOverrides,
+} from "../../client/permissions";
 import type { SessionSocket } from "../../client/socket/session";
 import type {
   AppState,
+  ChildPermissionProjection,
   NativeEvent,
   PermissionProposal,
   PermissionRequest,
   PermissionRequests,
+  PolicySnapshot,
 } from "../../client/types";
 import { t } from "../../i18n";
 
@@ -18,6 +25,7 @@ export interface PermissionControllerDeps {
   getClientTools: () => ClientToolController;
   getSessionSocket: () => SessionSocket | null;
   getApi: () => ApiClient;
+  supports: (method: string) => boolean;
   resetRoundLimits: (parent?: string | null) => void;
   toast: (text: string, kind?: string) => void;
 }
@@ -130,6 +138,9 @@ export class PermissionController {
               ...request,
               observer: !executor,
               submitting: this.permissionSubmitting.has(request.request_id),
+              canAlwaysAllow:
+                executor &&
+                canAlwaysAllowPermission(request, this.deps.supports),
               serverClockOffsetMs: this.serverClockOffsetMs,
               localDeadlineMs,
               disabled:
@@ -261,8 +272,114 @@ export class PermissionController {
         this.recordRequestDeadline(request, snapshot.server_now_ms);
       }
     }
+    for (const requestId of this.permissionSubmitting) {
+      if (!this.permissionRequests.has(requestId)) {
+        this.permissionSubmitting.delete(requestId);
+      }
+    }
     this.project();
     return Promise.resolve();
+  }
+
+  async alwaysAllow(requestId: string): Promise<void> {
+    const state = this.deps.getState();
+    const clientTools = this.deps.getClientTools();
+    const parent = state.sessionId;
+    const request = this.permissionRequests.get(requestId);
+    if (
+      !parent ||
+      !request ||
+      request.parent_session_id !== parent ||
+      this.permissionSettled.has(requestId)
+    ) {
+      throw Error(t("error.permission.ended"));
+    }
+    if (this.permissionSubmitting.has(requestId)) return;
+    if (
+      (this.requestDeadlines.get(requestId) ?? request.expires_at_ms) <=
+      Date.now()
+    ) {
+      throw Error(t("error.permission.expired"));
+    }
+    if (
+      state.connection !== "ws" ||
+      !clientTools.canInteract ||
+      clientTools.sessionId !== parent
+    ) {
+      throw Error(t("error.permission.observer"));
+    }
+    if (!canAlwaysAllowPermission(request, this.deps.supports)) {
+      throw Error(t("error.permission.alwaysAllowUnavailable"));
+    }
+    const cycle = this.deps.getLifecycle();
+    const ownerSessionId = request.owning_session_id ?? request.session_id;
+    this.permissionSubmitting.add(requestId);
+    this.project();
+    try {
+      const api = this.deps.getApi();
+      if (ownerSessionId === request.parent_session_id) {
+        const snapshot = await api.request<PolicySnapshot>(
+          "permission.get",
+          {},
+          parent,
+        );
+        const next = setSimpleToolRule(
+          snapshot.config,
+          request.agent,
+          request.mode,
+          request.tool,
+          "allow",
+        );
+        await api.request<PolicySnapshot>(
+          "permission.set",
+          {
+            expected_revision: snapshot.revision,
+            overrides: next.overrides,
+            review: next.review,
+            review_model: next.review_model ?? null,
+            initialization: next.initialization ?? "allow",
+          },
+          parent,
+        );
+      } else {
+        const projection = await api.request<ChildPermissionProjection>(
+          "session.child.permission.get",
+          { child_id: ownerSessionId },
+          parent,
+        );
+        if (!projection.editable) {
+          throw Error(t("error.permission.childReadOnly"));
+        }
+        const overrides = setSimpleToolRuleOverrides(
+          projection.user_overrides,
+          request.agent,
+          request.mode,
+          request.tool,
+          "allow",
+        );
+        await api.request<ChildPermissionProjection>(
+          "session.child.permission.set",
+          {
+            child_id: ownerSessionId,
+            expected_revision: projection.revision,
+            overrides,
+            revoke_grant_ids: [],
+          },
+          parent,
+        );
+      }
+      // Keep the prompt submitting; updating policy increments revision and wakes
+      // Core's lineage_changed branch to re-admit and settle the pending Ask.
+    } catch (error) {
+      if (
+        this.deps.getLifecycle() === cycle &&
+        this.deps.getState().sessionId === parent
+      ) {
+        this.permissionSubmitting.delete(requestId);
+        this.project();
+      }
+      throw error;
+    }
   }
 
   async reply(requestId: string, decision: string, userReason?: string) {

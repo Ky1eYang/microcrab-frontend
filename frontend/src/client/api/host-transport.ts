@@ -1,6 +1,15 @@
 import { reportDiagnostic } from "../diagnostics";
 import { CommandError } from "../errors";
-import type { HostConnectionState, HostDescriptor } from "../host";
+import type {
+  HostConnectionState,
+  HostDescriptor,
+  SshConfigCatalog,
+  SshConnectParams,
+  SshManagedKeypair,
+  SshOwnerKeyMeta,
+  SshOwnerProfile,
+  SshSaveVaultProfileRequest,
+} from "../host";
 import { hostCarrier } from "../host-locators";
 import {
   outboundSignalUrl,
@@ -37,7 +46,7 @@ export class HostTransportController {
   };
   private hostProject: string | null = null;
   private outboundSupported = false;
-  private hostTransport: "grpc" | "relay" | "outbound" | null = null;
+  private hostTransport: "grpc" | "relay" | "outbound" | "ssh" | null = null;
   private hostDescriptor: HostDescriptor | null = null;
   private hostRelayRelease: HostRelayRelease | null = null;
   private hostGeneration: string | null = null;
@@ -232,6 +241,7 @@ export class HostTransportController {
       expectedWorkspaceId?: string;
       onlyIfUnattached?: boolean;
       trigger?: HostLifecycleTrigger;
+      ssh?: SshConnectParams;
     } = {},
   ): Promise<HostDescriptor> {
     if (
@@ -249,11 +259,11 @@ export class HostTransportController {
       this.hostTransport === "relay" ? this.hostProject : null;
     const previousRelayRelease = this.hostRelayRelease;
     this.closeRelay();
-    // gRPC stays server-dialed. WebSocket is a byte relay on this page's sockets.
+    // gRPC and ProxySSH stay server-dialed. WebSocket is a byte relay on this page's sockets.
     onState("connecting");
     let acquiredRelay: HostRelayRelease | null = null;
     try {
-      const carrier = hostCarrier(bridgeUrl);
+      const carrier = options.ssh ? "ssh" : hostCarrier(bridgeUrl);
       if (!carrier)
         throw new CommandError("invalid_request", t("hostDlg.badAddress"));
       await this.relayRelease;
@@ -262,7 +272,7 @@ export class HostTransportController {
           "disconnected",
           "Host connection observation was replaced",
         );
-      if (carrier === "grpc" && previousRelayProject) {
+      if ((carrier === "grpc" || carrier === "ssh") && previousRelayProject) {
         // Closing the bridge socket does not close the server global-socket relay.
         // New observations wait for this exact old route release before attaching.
         this.hostProject = null;
@@ -280,9 +290,9 @@ export class HostTransportController {
             "Host connection observation was replaced",
           );
       }
-      let effectiveCarrier: "grpc" | "relay" | "outbound" = carrier;
+      let effectiveCarrier: "grpc" | "relay" | "outbound" | "ssh" = carrier;
       let result: HostAttachResult;
-      if (carrier === "grpc") {
+      if (carrier === "grpc" || carrier === "ssh") {
         result = await this.attachGrpc(
           projectId,
           bridgeUrl,
@@ -290,7 +300,13 @@ export class HostTransportController {
           options,
         );
         effectiveCarrier =
-          result.transport === "outbound_wss" ? "outbound" : "grpc";
+          result.transport === "ssh"
+            ? "ssh"
+            : result.transport === "outbound_wss"
+              ? "outbound"
+              : carrier === "ssh"
+                ? "ssh"
+                : "grpc";
       } else if (this.outboundSupported && outboundSignalUrl(bridgeUrl)) {
         try {
           result = await this.attachOutbound(
@@ -513,6 +529,67 @@ export class HostTransportController {
     }
   }
 
+  sshConfigHosts(): Promise<SshConfigCatalog> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/config-hosts"),
+      "GET",
+      undefined,
+      15000,
+    );
+  }
+
+  sshEnsureKeypair(): Promise<SshManagedKeypair> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/keygen"),
+      "POST",
+      JSON.stringify({}),
+      15000,
+      "application/json",
+    );
+  }
+
+  sshRemoveKnownHost(host: string, port = 22): Promise<{ removed: boolean }> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/known-hosts"),
+      "DELETE",
+      JSON.stringify({ host, port }),
+      15000,
+      "application/json",
+    );
+  }
+
+  sshSaveVaultProfile(
+    profile: SshSaveVaultProfileRequest,
+  ): Promise<{ profile: SshOwnerProfile; key?: SshOwnerKeyMeta | null }> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/vault/profiles"),
+      "POST",
+      JSON.stringify(profile),
+      15000,
+      "application/json",
+    );
+  }
+
+  sshDeleteVaultProfile(id: string): Promise<{ removed: boolean }> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/vault/profiles"),
+      "DELETE",
+      JSON.stringify({ id }),
+      15000,
+      "application/json",
+    );
+  }
+
+  sshDeleteVaultKey(id: string): Promise<{ removed: boolean }> {
+    return this.deps.http(
+      this.deps.url("api/v1/host/ssh/vault/keys"),
+      "DELETE",
+      JSON.stringify({ id }),
+      15000,
+      "application/json",
+    );
+  }
+
   private async attachGrpc(
     projectId: string,
     bridgeUrl: string,
@@ -521,6 +598,7 @@ export class HostTransportController {
       directory?: string;
       onlyIfUnattached?: boolean;
       trigger?: HostLifecycleTrigger;
+      ssh?: SshConnectParams;
     },
   ): Promise<HostAttachResult> {
     return this.deps.http<HostAttachResult>(
@@ -533,8 +611,9 @@ export class HostTransportController {
         token: pairingToken?.trim() || undefined,
         directory: options.directory,
         only_if_unattached: options.onlyIfUnattached || undefined,
+        ssh: options.ssh,
       }),
-      60000,
+      options.ssh || bridgeUrl.startsWith("ssh://") ? 90000 : 60000,
       "application/json",
       undefined,
       options.trigger ?? "action:connect_host",

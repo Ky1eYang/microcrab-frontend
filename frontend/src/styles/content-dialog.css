@@ -73,7 +73,7 @@
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
@@ -109,6 +109,11 @@
   align-items: center;
   gap: var(--sp-1);
   flex: 0 0 auto;
+}
+.content-dialog-actions a.settings-close-btn {
+  text-decoration: none;
+  min-width: 28px;
+  min-height: 28px;
 }
 .content-dialog[data-maximized="true"] {
   width: calc(100vw - var(--sp-4));

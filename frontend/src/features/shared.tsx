@@ -13,12 +13,6 @@ export const agentLabel = (name: string) =>
   name === "browser-use" ? "Browser Use" : name;
 export const formatNumber = (n: number) =>
   Math.round(n).toLocaleString("en-US");
-export const formatTokens = (n: number) =>
-  n >= 1000000
-    ? `${+(n / 1000000).toFixed(1)}M`
-    : n >= 1000
-      ? `${+(n / 1000).toFixed(1)}k`
-      : `${Math.round(n)}`;
 export const elapsed = (b: FeatureBlock) => {
   const start = b.startedMs ?? b.tool?.startedMs,
     end = b.endedMs ?? b.tool?.endedMs;

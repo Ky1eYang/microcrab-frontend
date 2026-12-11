@@ -34,6 +34,12 @@ import {
   type CurrentPermissionResponse,
 } from "./permissions";
 import type { NativeHostState, NativeHostStateDetails, NativeOwnerEvent } from "./types";
+import type {
+  CreateTeamworkRequest,
+  ReplaceTeamworkMembersRequest,
+  TeamworkView,
+  UpdateTeamworkRequest,
+} from "./teamworks";
 import { traceEvent } from "./trace";
 export { CommandError } from "./errors";
 import { CommandError } from "./errors";
@@ -205,6 +211,7 @@ export class ApiClient {
       expectedWorkspaceId?: string;
       onlyIfUnattached?: boolean;
       trigger?: HostLifecycleTrigger;
+      ssh?: import("./host").SshConnectParams;
     } = {},
   ): Promise<HostDescriptor> {
     return this.host.connectHost(
@@ -214,6 +221,35 @@ export class ApiClient {
       onState,
       options,
     );
+  }
+
+  sshConfigHosts(): Promise<import("./host").SshConfigCatalog> {
+    return this.host.sshConfigHosts();
+  }
+
+  sshEnsureKeypair(): Promise<import("./host").SshManagedKeypair> {
+    return this.host.sshEnsureKeypair();
+  }
+
+  sshRemoveKnownHost(host: string, port = 22): Promise<{ removed: boolean }> {
+    return this.host.sshRemoveKnownHost(host, port);
+  }
+
+  sshSaveVaultProfile(
+    profile: import("./host").SshSaveVaultProfileRequest,
+  ): Promise<{
+    profile: import("./host").SshOwnerProfile;
+    key?: import("./host").SshOwnerKeyMeta | null;
+  }> {
+    return this.host.sshSaveVaultProfile(profile);
+  }
+
+  sshDeleteVaultProfile(id: string): Promise<{ removed: boolean }> {
+    return this.host.sshDeleteVaultProfile(id);
+  }
+
+  sshDeleteVaultKey(id: string): Promise<{ removed: boolean }> {
+    return this.host.sshDeleteVaultKey(id);
   }
 
   disconnectHost(
@@ -1233,6 +1269,40 @@ export class ApiClient {
   readAccountPreferences(owner: string, signal?: AbortSignal) {
     return this.userResources.readAccountPreferences(owner, signal);
   }
+  listTeamworks(signal?: AbortSignal): Promise<{ items: TeamworkView[] }> {
+    return this.userResources.listTeamworks(signal);
+  }
+  getTeamwork(teamworkId: string, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.getTeamwork(teamworkId, signal);
+  }
+  createTeamwork(payload: CreateTeamworkRequest, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.createTeamwork(payload, signal);
+  }
+  updateTeamwork(teamworkId: string, payload: UpdateTeamworkRequest, signal?: AbortSignal): Promise<TeamworkView> {
+    return this.userResources.updateTeamwork(teamworkId, payload, signal);
+  }
+  replaceTeamworkMembers(
+    teamworkId: string,
+    payload: ReplaceTeamworkMembersRequest,
+    signal?: AbortSignal,
+  ): Promise<TeamworkView> {
+    return this.userResources.replaceTeamworkMembers(teamworkId, payload, signal);
+  }
+  deleteTeamwork(
+    teamworkId: string,
+    deleteSession = false,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: boolean; teamwork_id: string }> {
+    return this.userResources.deleteTeamwork(teamworkId, deleteSession, signal);
+  }
+  closeTeamworkDialogue(
+    teamworkId: string,
+    dialogueId: string,
+    alias?: string,
+    signal?: AbortSignal,
+  ): Promise<{ closed: boolean; dialogue_id: string }> {
+    return this.userResources.closeTeamworkDialogue(teamworkId, dialogueId, alias, signal);
+  }
   saveAccountPreferences(
     owner: string,
     payload: import("./account-preferences").SaveAccountPreferences,
@@ -1322,6 +1392,24 @@ export class ApiClient {
     signal?: AbortSignal,
   ) {
     return this.userResources.libraryReadBlob(userId, refId, hint, signal);
+  }
+  listUserAgents(userId: string, projectId?: string) {
+    return this.userResources.listUserAgents(userId, projectId);
+  }
+  probeUserAgents(userId: string, projectId?: string) {
+    return this.userResources.probeUserAgents(userId, projectId);
+  }
+  probeUserAgent(userId: string, digest: string, projectId?: string) {
+    return this.userResources.probeUserAgent(userId, digest, projectId);
+  }
+  uploadUserAgent(userId: string, file: File, projectId?: string) {
+    return this.userResources.uploadUserAgent(userId, file, projectId);
+  }
+  setUserAgentEnabled(userId: string, digest: string, enabled: boolean) {
+    return this.userResources.setUserAgentEnabled(userId, digest, enabled);
+  }
+  deleteUserAgent(userId: string, digest: string) {
+    return this.userResources.deleteUserAgent(userId, digest);
   }
   private async observe<T>(
     method: string,

@@ -1215,8 +1215,7 @@ button.search-result-item:focus-visible {
   .flow-card-details > summary,
   .ghost-btn,
   .primary-btn,
-  .perm-mode,
-  .execution-action.ghost-btn.ghost-btn {
+  .perm-mode {
     min-height: 44px;
   }
 

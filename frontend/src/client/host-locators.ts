@@ -2,19 +2,35 @@ import { reportDiagnostic } from "./diagnostics";
 import type { BrowserAuthSession } from "./auth";
 import type { NativeProject } from "./types";
 
-export type HostCarrier = "relay" | "grpc";
+export type HostCarrier = "relay" | "grpc" | "ssh";
 
-/** HTTP explicitly selects gRPC. Loopback WebSocket locators allow a negotiated
- * server-owned outbound route, retaining browser relay as the fallback. */
+/** HTTP explicitly selects gRPC, SSH selects ProxySSH, WS selects relay/outbound. */
 export function hostCarrier(endpoint: string): HostCarrier | null {
   try {
-    const protocol = new URL(endpoint).protocol;
-    if (protocol === "ws:" || protocol === "wss:") return "relay";
-    if (protocol === "http:" || protocol === "https:") return "grpc";
+    const url = new URL(endpoint);
+    if (url.protocol === "ws:" || url.protocol === "wss:") return "relay";
+    if (url.protocol === "http:" || url.protocol === "https:") return "grpc";
+    if (url.protocol === "ssh:") {
+      if (url.password) return null;
+      return url.hostname ? "ssh" : null;
+    }
   } catch {
     /* The caller reports an unusable address. */
   }
   return null;
+}
+
+export function buildSshLocator(
+  host: string,
+  username?: string,
+  port?: number,
+): string {
+  const cleanHost = host.trim().replace(/^\[|\]$/g, "");
+  const hostPart = cleanHost.includes(":") ? `[${cleanHost}]` : cleanHost;
+  const cleanUser = username?.trim();
+  const userPrefix = cleanUser ? `${encodeURIComponent(cleanUser)}@` : "";
+  const portSuffix = port && port > 0 ? `:${port}` : "";
+  return `ssh://${userPrefix}${hostPart}${portSuffix}`;
 }
 
 const ephemeralClientId = crypto.randomUUID();

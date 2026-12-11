@@ -259,7 +259,7 @@
 
 .client-plugin-nav-card[data-active="true"] {
   background: var(--bg-muted);
-  border-color: var(--text);
+  border-color: var(--accent);
 }
 
 .client-plugin-nav-icon {
@@ -270,14 +270,13 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--r-md);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  border: 0;
   color: var(--text-2);
 }
 
 .client-plugin-nav-card[data-active="true"] .client-plugin-nav-icon {
   color: var(--text);
-  border-color: var(--border-strong);
 }
 
 .client-plugin-nav-info {

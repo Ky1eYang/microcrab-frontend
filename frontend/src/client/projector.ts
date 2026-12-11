@@ -204,6 +204,7 @@ export function sessionView(session: NativeSession): SessionView {
     projectID: session.project_id,
     hostFlavor: session.host_flavor,
     status: session.status === "running" ? "busy" : session.status,
+    awaitingInteraction: session.awaiting_interaction === true,
     agent: session.agent ?? undefined,
     mode: session.mode,
     model: selectedModel(session),

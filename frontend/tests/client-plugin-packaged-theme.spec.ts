@@ -65,9 +65,9 @@ test("assembled State Viewer follows the packaged host theme and retains its edi
     .evaluate((root) => getComputedStyle(root).getPropertyValue("--bg").trim());
   await expect(frame.locator("body")).toHaveCSS(
     "background-color",
-    "rgb(31, 31, 31)",
+    "rgb(9, 9, 11)",
   );
-  expect(hostBackground).toBe("#1f1f1f");
+  expect(hostBackground).toBe("#09090b");
   await expect(frame.locator(".var-card")).toContainText("owned");
   await page.screenshot({
     path: info.outputPath("packaged-state-viewer-dark.png"),
@@ -80,7 +80,7 @@ test("assembled State Viewer follows the packaged host theme and retains its edi
   await expect(frame.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(frame.locator("body")).toHaveCSS(
     "background-color",
-    "rgb(255, 255, 255)",
+    "rgb(246, 244, 238)",
   );
   await expect(frame.locator("#modal-val")).toHaveValue('{"unsaved":true}');
   expect(await webview.getAttribute("srcdoc")).toBe(documentSource);
@@ -165,6 +165,6 @@ test("assembled exact predecessor upgrades without resetting choices and manager
   const webview = await openSidebar(page);
   await expect(webview.contentFrame().locator("body")).toHaveCSS(
     "background-color",
-    "rgb(31, 31, 31)",
+    "rgb(9, 9, 11)",
   );
 });

@@ -116,6 +116,13 @@ function PromptSetting({
   );
 }
 
+const AUXILIARY_PROMPT_FIELDS = [
+  ["compact_template", "compact"],
+  ["auto_compact_template", "auto_compact"],
+  ["rename_template", "rename"],
+  ["action_review_template", "action_review"],
+] as const;
+
 export function PromptSettings({
   draft,
   snapshot,
@@ -137,6 +144,54 @@ export function PromptSettings({
       <p className="settings-description" data-testid="prompt-settings-timing">
         {t(frozen ? "promptSettings.frozen" : "promptSettings.newSessions")}
       </p>
+      {frozen && (
+        <details
+          className="project-agent-mode-details"
+          data-testid="prompt-settings-frozen-inspection"
+        >
+          <summary>{t("promptSettings.inspectFrozen")}</summary>
+          {AUXILIARY_PROMPT_FIELDS.map(([field, provenanceKey]) => {
+            const provenance = snapshot.prompt_provenance?.[provenanceKey];
+            const text = snapshot.effective[field] ?? "";
+            return (
+              <div
+                key={field}
+                className="prompt-setting"
+                data-testid={`frozen-prompt-${field}`}
+              >
+                <div className="settings-section-head">
+                  <span className="settings-form-label">
+                    {t(`promptSettings.${field}`)}
+                  </span>
+                  {provenance && (
+                    <span
+                      className={
+                        field === "action_review_template" &&
+                        provenance === "agent"
+                          ? "badge badge-warn"
+                          : "limit-source-pill"
+                      }
+                      data-testid={`frozen-prompt-provenance-${field}`}
+                    >
+                      {t(`promptSettings.provenance.${provenance}`)}
+                    </span>
+                  )}
+                </div>
+                {field === "action_review_template" &&
+                  provenance === "agent" && (
+                    <p
+                      className="project-settings-tip project-settings-tip-warn"
+                      role="status"
+                    >
+                      {t("promptSettings.actionReviewOverrideWarning")}
+                    </p>
+                  )}
+                <pre className="monospace-text">{text}</pre>
+              </div>
+            );
+          })}
+        </details>
+      )}
       {!frozen && (
         <>
           <p className="settings-description">

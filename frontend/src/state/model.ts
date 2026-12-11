@@ -14,7 +14,11 @@ import { t } from "../i18n";
 import { createTranscript } from "../client/projector";
 import { resolveApiBase } from "../client/api";
 import * as storage from "../client/storage";
-import { normalizeThemePreference, resolveTheme } from "../client/theme";
+import {
+  normalizeAccentPreset,
+  normalizeThemePreference,
+  resolveTheme,
+} from "../client/theme";
 import { normalizeLocalePreference, syncLocaleFromPreference } from "../i18n";
 export function initialState(): AppState {
   return {
@@ -44,6 +48,7 @@ export function initialState(): AppState {
     resolvedTheme: resolveTheme(
       normalizeThemePreference(storage.preference("theme")),
     ),
+    accent: normalizeAccentPreset(storage.preference("accent")),
     locale: normalizeLocalePreference(storage.preference("locale", "zh-CN")),
     resolvedLocale: (() => {
       const preference = normalizeLocalePreference(
@@ -102,6 +107,7 @@ export function initialState(): AppState {
     capabilities: null,
     agents: [],
     projects: [],
+    teamworks: [],
     draftAgent: "",
     draftMode: "plan",
     policy: null,
@@ -198,18 +204,6 @@ export function sessionActiveTime(session?: SessionView | null): number {
   );
 }
 
-export function visibleSessions(value: AppState | SessionView[], filter = "") {
-  const sessions = Array.isArray(value) ? value : value.sessions;
-  const q = (Array.isArray(value) ? filter : value.filter).toLowerCase();
-  return sessions
-    .filter(
-      (s) =>
-        !s.parentID &&
-        (!q ||
-          `${s.title} ${s.id} ${s.directory ?? ""}`.toLowerCase().includes(q)),
-    )
-    .sort((a, b) => sessionActiveTime(b) - sessionActiveTime(a));
-}
 export function activeSession(state: AppState) {
   return state.sessions.find((s) => s.id === state.sessionId);
 }

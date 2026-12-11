@@ -4,11 +4,104 @@ import type {
   Permission,
   PermissionAction,
   PermissionMatcher,
+  PermissionRequest,
   SessionPermissionConfig,
 } from "./types";
 
+export type ToolAction = "allow" | "ask" | "deny";
+const TOOL_ACTIONS: readonly string[] = ["allow", "ask", "deny"];
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Only this exact, unconditional shape belongs to the simple editor. Global,
+ * glob and argument-guarded rules remain opaque and ordered. */
+export function simpleToolRule(
+  raw: unknown,
+  agent: string,
+  mode: string,
+  tool?: string,
+): raw is Record<string, unknown> {
+  if (!isRecord(raw) || !isRecord(raw.tool)) return false;
+  return (
+    raw.agent === agent &&
+    raw.mode === mode &&
+    raw.tool.kind === "exact" &&
+    typeof raw.tool.value === "string" &&
+    (tool == null || raw.tool.value === tool) &&
+    TOOL_ACTIONS.includes(String(raw.action)) &&
+    Object.keys(raw.tool).every((key) => ["kind", "value"].includes(key)) &&
+    Object.entries(raw).every(
+      ([key, value]) =>
+        ["agent", "mode", "tool", "action"].includes(key) ||
+        (key === "args" && Array.isArray(value) && value.length === 0),
+    )
+  );
+}
+
+export function setSimpleToolRuleOverrides(
+  existingOverrides: Permission[],
+  agent: string,
+  mode: string,
+  tool: string,
+  nextAction: ToolAction | "",
+): Permission[] {
+  const overrides = existingOverrides.filter(
+    (row) => !simpleToolRule(row, agent, mode, tool),
+  );
+  if (nextAction) {
+    overrides.push({
+      agent,
+      mode,
+      tool: { kind: "exact", value: tool },
+      action: nextAction,
+    });
+  }
+  return overrides;
+}
+
+export function setSimpleToolRule(
+  config: SessionPermissionConfig,
+  agent: string,
+  mode: string,
+  tool: string,
+  nextAction: ToolAction | "",
+): SessionPermissionConfig {
+  return {
+    ...config,
+    overrides: setSimpleToolRuleOverrides(
+      config.overrides,
+      agent,
+      mode,
+      tool,
+      nextAction,
+    ),
+  };
+}
+
+export function canAlwaysAllowPermission(
+  request: PermissionRequest,
+  supports: (method: string) => boolean,
+): boolean {
+  if (request.confirmation) return false;
+  if (request.subject?.kind === "agent_init") return false;
+  if (request.tool === "escalate" || request.tool === "delegate") return false;
+  if (
+    request.tool === "send_message" &&
+    isRecord(request.arguments) &&
+    request.arguments.intent === "send"
+  ) {
+    return false;
+  }
+  const ownerSessionId = request.owning_session_id ?? request.session_id;
+  if (ownerSessionId === request.parent_session_id) {
+    return supports("permission.get") && supports("permission.set");
+  }
+  return (
+    supports("session.child.permission.get") &&
+    supports("session.child.permission.set")
+  );
 }
 function object(value: unknown, path: string, allowed: string[]) {
   if (!isRecord(value)) throw Error(`${path}: expected an object`);

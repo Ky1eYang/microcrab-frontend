@@ -2,6 +2,7 @@ import { reportDiagnostic } from "./diagnostics";
 /** Persist presentation preferences only. Credentials and server ownership never live here. */
 const PRESENTATION = new Set([
   "theme",
+  "accent",
   "railCollapsed",
   "rightRailCollapsed",
   "rightRailWidth",

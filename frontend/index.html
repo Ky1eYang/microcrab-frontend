@@ -26,6 +26,19 @@
           dark ? "dark" : "light",
         );
         document.documentElement.setAttribute("data-theme-pref", pref);
+        var accent = "cobalt";
+        try {
+          var storedAccent = localStorage.getItem("microcrab.ui.accent");
+          if (
+            storedAccent === "cobalt" ||
+            storedAccent === "terracotta" ||
+            storedAccent === "pine" ||
+            storedAccent === "monochrome"
+          ) {
+            accent = storedAccent;
+          }
+        } catch (e) {}
+        document.documentElement.setAttribute("data-accent", accent);
       })();
     </script>
   </head>

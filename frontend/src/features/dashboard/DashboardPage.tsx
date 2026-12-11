@@ -30,6 +30,9 @@ const UsageLogsView = lazy(() =>
 const PluginsView = lazy(() =>
   import("./views/PluginsView").then((m) => ({ default: m.PluginsView })),
 );
+const UserAgentsView = lazy(() =>
+  import("./views/UserAgentsView").then((m) => ({ default: m.UserAgentsView })),
+);
 const ConsoleSettingsView = lazy(() =>
   import("./views/ConsoleSettingsView").then((m) => ({
     default: m.ConsoleSettingsView,
@@ -121,6 +124,9 @@ export const DashboardPage: React.FC = () => {
     }
     if (tab === "plugins") {
       return <PluginsView />;
+    }
+    if (tab === "agents") {
+      return <UserAgentsView owner={owner} />;
     }
     return (
       <ConsoleSettingsView

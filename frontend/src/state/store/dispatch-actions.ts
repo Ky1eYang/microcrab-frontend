@@ -3,7 +3,10 @@ import { diagnosticMessage, reportDiagnostic } from "../../client/diagnostics";
 import { hostPreferenceScope } from "../../client/host-locators";
 import { isDirectUserSource } from "../../client/input-source";
 import { savePreference } from "../../client/storage";
-import { normalizeThemePreference } from "../../client/theme";
+import {
+  normalizeAccentPreset,
+  normalizeThemePreference,
+} from "../../client/theme";
 import type {
   AgentInfo,
   AppAction,
@@ -83,6 +86,7 @@ export interface SecondaryDispatchContext {
   ) => void;
   deleteRetryRequest: (sessionId: string) => void;
   applyTheme: (preference: AppState["theme"]) => void;
+  applyAccent: (preset: AppState["accent"]) => void;
   syncAccountPreferencesPatch: (patch: {
     theme?: AppState["theme"];
     locale?: AppState["locale"];
@@ -870,6 +874,12 @@ export async function handleSecondaryDispatch(
       ctx.syncAccountPreferencesPatch({ theme });
       return { handled: true };
     }
+    case "SetAccent": {
+      const accent = normalizeAccentPreset(action.value);
+      savePreference("accent", accent);
+      ctx.applyAccent(accent);
+      return { handled: true };
+    }
     case "ToggleRail":
       ctx.update({ railCollapsed: !state.railCollapsed });
       savePreference("railCollapsed", ctx.getState().railCollapsed);
@@ -995,6 +1005,68 @@ export async function handleSecondaryDispatch(
       if (state.popup.type !== "projectSettings") return { handled: true };
       ctx.update({ popup: { ...state.popup, tab: action.value } });
       return { handled: true };
+    case "OpenTeamworkSettings": {
+      const teamworkId = action.teamworkId ?? null;
+      const tab = action.tab ?? "general";
+      ctx.update({
+        popup: { type: "teamworkSettings", teamworkId, tab },
+      });
+      return { handled: true };
+    }
+    case "SetTeamworkSettingsTab":
+      if (state.popup.type !== "teamworkSettings") return { handled: true };
+      ctx.update({ popup: { ...state.popup, tab: action.value } });
+      return { handled: true };
+    case "RefreshTeamworks": {
+      const listed = await ctx.getApi().listTeamworks();
+      ctx.update({ teamworks: listed.items });
+      return { handled: true, result: listed.items };
+    }
+    case "CreateTeamwork": {
+      const created = await ctx.getApi().createTeamwork(action.payload);
+      const listed = await ctx.getApi().listTeamworks().catch(() => ({ items: [...state.teamworks, created] }));
+      ctx.update({
+        teamworks: listed.items,
+        popup: { type: "teamworkSettings", teamworkId: created.id, tab: "members" },
+      });
+      if (action.attachAfter) {
+        await ctx.attach(created.teamwork_session_id);
+      }
+      return { handled: true, result: created };
+    }
+    case "UpdateTeamwork": {
+      const updated = await ctx.getApi().updateTeamwork(action.teamworkId, action.payload);
+      const listed = await ctx.getApi().listTeamworks().catch(() => ({
+        items: state.teamworks.map((tw) => (tw.id === updated.id ? updated : tw)),
+      }));
+      ctx.update({ teamworks: listed.items });
+      return { handled: true, result: updated };
+    }
+    case "ReplaceTeamworkMembers": {
+      const updated = await ctx.getApi().replaceTeamworkMembers(action.teamworkId, action.payload);
+      const listed = await ctx.getApi().listTeamworks().catch(() => ({
+        items: state.teamworks.map((tw) => (tw.id === updated.id ? updated : tw)),
+      }));
+      ctx.update({ teamworks: listed.items });
+      return { handled: true, result: updated };
+    }
+    case "DeleteTeamwork": {
+      const res = await ctx.getApi().deleteTeamwork(action.teamworkId, action.deleteSession ?? false);
+      const listed = await ctx.getApi().listTeamworks().catch(() => ({
+        items: state.teamworks.filter((tw) => tw.id !== action.teamworkId),
+      }));
+      ctx.update({
+        teamworks: listed.items,
+        popup: { type: "none" },
+      });
+      return { handled: true, result: res };
+    }
+    case "CloseTeamworkDialogue": {
+      const res = await ctx.getApi().closeTeamworkDialogue(action.teamworkId, action.dialogueId, action.alias);
+      const listed = await ctx.getApi().listTeamworks().catch(() => ({ items: state.teamworks }));
+      ctx.update({ teamworks: listed.items });
+      return { handled: true, result: res };
+    }
     case "SetLocale": {
       const locale = normalizeLocalePreference(action.value);
       savePreference("locale", locale);

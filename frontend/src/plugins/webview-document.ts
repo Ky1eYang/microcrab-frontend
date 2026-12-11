@@ -1,4 +1,3 @@
-import type { Json } from "./types";
 import type { WebviewTheme } from "./webview-theme";
 
 /** Independent presentation quotas: never accept a whole plugin Vars bag here. */
@@ -49,10 +48,6 @@ export function jsonRejection(value: unknown): JsonRejection | null {
   } catch {
     return "json-shape";
   }
-}
-
-export function isBoundedWebviewJson(value: unknown): value is Json {
-  return jsonRejection(value) === null;
 }
 
 export function exactKeys(

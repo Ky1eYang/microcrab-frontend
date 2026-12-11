@@ -54,6 +54,14 @@ function SessionRow({
   const active =
     state.page === "conversation" && state.sessionId === session.id;
   const loading = state.sessionAttachingId === session.id;
+  const activeAwaiting =
+    (state.transcript.pendingPermission?.requests?.length ?? 0) > 0 ||
+    state.transcript.pendingQuestions.length > 0;
+  const awaitingInteraction = active
+    ? state.transcript.connected
+      ? activeAwaiting
+      : session.awaitingInteraction === true
+    : session.awaitingInteraction === true;
   const busy = active
     ? state.transcript.sessionStatus === "busy"
     : session.status === "busy";
@@ -114,6 +122,16 @@ function SessionRow({
             title={t("rail.workspaceOffline")}
           >
             <Icon name="warning" size={12} aria-hidden="true" />
+          </span>
+        ) : awaitingInteraction ? (
+          <span
+            className="session-status-awaiting"
+            data-testid="session-status-awaiting"
+            role="img"
+            aria-label={t("rail.awaitingInteraction")}
+            title={t("rail.awaitingInteraction")}
+          >
+            <Icon name="awaiting" size={12} aria-hidden="true" />
           </span>
         ) : busy ? (
           <span className="session-status-spinner" title={t("rail.generating")}>
@@ -239,8 +257,11 @@ export function SessionRail() {
     "resolvedLocale",
     "sessionId",
     "sessions",
+    "teamworks",
+    "transcript",
   ]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [teamworksCollapsed, setTeamworksCollapsed] = useState(false);
   const [expandedMore, setExpandedMore] = useState<Set<string>>(new Set());
   const emit = (action: import("../client/types").AppAction["type"], value?: string) =>
     dispatch(
@@ -368,9 +389,13 @@ export function SessionRail() {
   const conversations: SessionView[] = [];
   const sessionLabel = referenceLabels("session", state.sessions.map((row) => row.id));
   const label = (s: SessionView) => s.title.trim() || sessionLabel(s.id);
+  const teamworkSessionIds = new Set(
+    state.teamworks.map((tw) => tw.teamwork_session_id),
+  );
   const sessions = state.sessions.filter(
     (s) =>
       !s.parentID &&
+      !teamworkSessionIds.has(s.id) &&
       (!state.pendingSessionCreation || state.pendingSessionCreation.visibleSessionIds.has(s.id)) &&
       (!state.filter ||
         (label(s).toLowerCase().includes(state.filter.toLowerCase()) || s.id === state.filter.trim())),
@@ -452,12 +477,147 @@ export function SessionRail() {
         </button>
       </div>
       <div className="session-rail-scroll-content">
-        {!!groups.size && (
-          <div className="rail-section-group">
-            <div className="rail-section-header-row">
-              <span className="rail-section-title">{t("rail.projects")}</span>
+        <div className="rail-section-group">
+          <div className="rail-section-header-row">
+            <button
+              type="button"
+              className="rail-section-title-toggle"
+              onClick={() => setTeamworksCollapsed((v) => !v)}
+              aria-expanded={!teamworksCollapsed}
+            >
+              <Icon
+                className={`rail-project-chevron${!teamworksCollapsed ? " expanded" : ""}`}
+                name="chevron"
+                size={12}
+              />
+              <span className="rail-section-title">{t("rail.teamworks")}</span>
+            </button>
+            <div className="rail-section-header-actions">
+              <button
+                type="button"
+                className="rail-sec-action-btn"
+                title={t("teamwork.new")}
+                data-testid="rail-create-teamwork"
+                onClick={() =>
+                  void dispatch({
+                    type: "OpenTeamworkSettings",
+                    teamworkId: null,
+                    tab: "general",
+                  })
+                }
+              >
+                <Icon name="plus" size={13} />
+              </button>
             </div>
-            {[...groups]
+          </div>
+          {!teamworksCollapsed && (
+            <div className="rail-conversations-list">
+              {state.teamworks.length === 0 ? (
+                <div className="rail-empty-hint">{t("teamwork.empty")}</div>
+              ) : (
+                state.teamworks.map((tw) => {
+                  const twSession = state.sessions.find(
+                    (s) => s.id === tw.teamwork_session_id,
+                  );
+                  const twActive =
+                    state.page === "conversation" &&
+                    state.sessionId === tw.teamwork_session_id;
+                  const twActiveAwaiting =
+                    (state.transcript.pendingPermission?.requests?.length ?? 0) > 0 ||
+                    state.transcript.pendingQuestions.length > 0;
+                  const twAwaiting = twActive
+                    ? state.transcript.connected
+                      ? twActiveAwaiting
+                      : twSession?.awaitingInteraction === true
+                    : twSession?.awaitingInteraction === true;
+                  return (
+                  <div
+                    key={tw.id}
+                    className="rail-teamwork-row"
+                    data-active={state.sessionId === tw.teamwork_session_id}
+                    data-testid={`rail-teamwork-${tw.id}`}
+                  >
+                    <button
+                      type="button"
+                      className="rail-teamwork-main"
+                      onClick={() => {
+                        pickSession();
+                        void dispatch({
+                          type: "Attach",
+                          value: tw.teamwork_session_id,
+                        });
+                      }}
+                    >
+                      <span
+                        className="teamwork-strip-dot"
+                        data-ok={tw.host_connected ? "true" : "false"}
+                        title={
+                          tw.host_connected
+                            ? t("teamwork.host.connected")
+                            : t("teamwork.host.disconnected")
+                        }
+                      />
+                      <span className="rail-teamwork-name" title={tw.name}>
+                        {tw.name}
+                      </span>
+                      {twAwaiting && (
+                        <span
+                          className="session-status-awaiting"
+                          data-testid={`rail-teamwork-awaiting-${tw.id}`}
+                          role="img"
+                          aria-label={t("rail.awaitingInteraction")}
+                          title={t("rail.awaitingInteraction")}
+                        >
+                          <Icon name="awaiting" size={12} aria-hidden="true" />
+                        </span>
+                      )}
+                      <span className="rail-teamwork-count">{tw.members.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="rail-teamwork-settings-btn"
+                      title={t("teamwork.settings.open")}
+                      aria-label={t("teamwork.settings.open")}
+                      data-testid={`rail-teamwork-settings-${tw.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void dispatch({
+                          type: "OpenTeamworkSettings",
+                          teamworkId: tw.id,
+                          tab: "general",
+                        });
+                      }}
+                    >
+                      <Icon name="settings" size={13} />
+                    </button>
+                  </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+        <div className="rail-section-group">
+          <div className="rail-section-header-row">
+            <span className="rail-section-title">{t("rail.projects")}</span>
+            <div className="rail-section-header-actions">
+              <button
+                type="button"
+                className="rail-sec-action-btn"
+                title={t("rail.newProject")}
+                data-testid="rail-create-project"
+                onClick={() =>
+                  void dispatch({ type: "OpenCreateProjectDialog" })
+                }
+              >
+                <Icon name="plus" size={13} />
+              </button>
+            </div>
+          </div>
+          {groups.size === 0 && (
+            <div className="rail-empty-hint">{t("rail.projectsEmpty")}</div>
+          )}
+          {[...groups]
               .sort(([a], [b]) => a.localeCompare(b))
               .map(([id, groupRows]) => {
                 const rows = [...groupRows].sort(
@@ -468,6 +628,15 @@ export function SessionRail() {
                   (p) => projectIdentity(p) === id,
                 );
                 const terminal = projectHostTerminal(state, id);
+                const connId = project?.id ?? id;
+                const hostConn =
+                  state.hostConnection?.projectId === connId
+                    ? state.hostConnection
+                    : undefined;
+                const hostBusy =
+                  hostConn?.state === "connecting" ||
+                  hostConn?.state === "pairing" ||
+                  hostConn?.state === "reconciling";
                 const path =
                   project?.path ??
                   rows[0]?.workspace?.root ??
@@ -511,38 +680,67 @@ export function SessionRail() {
                       <span className="rail-project-title" title={name}>
                         {name}
                       </span>
-                      {(terminal || project?.host_connected === false ||
-                        project?.status === "offline" ||
-                        (!!rows.length &&
-                          rows.every((s) => s.reachable === false))) && (
+                      {hostBusy ? (
                         <button
                           type="button"
                           className="project-host-warn"
-                          data-testid="project-host-warn"
-                          aria-label={terminal ? t(`host.status.${terminal}`) : t("rail.hostOffline")}
-                          title={(() => {
-                            if (terminal) return t(`host.status.${terminal}`);
-                            const conn = state.hostConnection;
-                            const reason =
-                              project && conn && conn.projectId === project.id
-                                ? conn.reason
-                                : undefined;
-                            return reason
-                              ? (hostReason[reason] ?? reason)
-                              : t("rail.hostOffline");
-                          })()}
+                          data-testid="project-host-connecting"
+                          aria-label={t("rail.hostReconnecting")}
+                          title={t("rail.hostReconnecting")}
                           onClick={(e) => {
                             e.stopPropagation();
-                            // Same as the project menu: open the dialog without
-                            // resumeProject side effects from SelectKnownProject.
                             dispatch({
                               type: "OpenRemoteConnectDialog",
                               projectId: id,
                             });
                           }}
                         >
-                          <Icon name="warning" size={14} aria-hidden="true" />
+                          <Icon
+                            name="spinner"
+                            className="animate-spin"
+                            size={14}
+                            aria-hidden="true"
+                          />
                         </button>
+                      ) : (
+                        (terminal ||
+                          project?.host_connected === false ||
+                          project?.status === "offline" ||
+                          (!!rows.length &&
+                            rows.every((s) => s.reachable === false))) && (
+                          <button
+                            type="button"
+                            className="project-host-warn"
+                            data-testid="project-host-warn"
+                            aria-label={
+                              terminal
+                                ? t(`host.status.${terminal}`)
+                                : t("rail.hostOffline")
+                            }
+                            title={(() => {
+                              if (terminal) return t(`host.status.${terminal}`);
+                              const conn = state.hostConnection;
+                              const reason =
+                                project && conn && conn.projectId === project.id
+                                  ? conn.reason
+                                  : undefined;
+                              return reason
+                                ? (hostReason[reason] ?? reason)
+                                : t("rail.hostOffline");
+                            })()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              // Same as the project menu: open the dialog without
+                              // resumeProject side effects from SelectKnownProject.
+                              dispatch({
+                                type: "OpenRemoteConnectDialog",
+                                projectId: id,
+                              });
+                            }}
+                          >
+                            <Icon name="warning" size={14} aria-hidden="true" />
+                          </button>
+                        )
                       )}
                       <div
                         className="rail-project-actions"
@@ -709,8 +907,7 @@ export function SessionRail() {
                   </div>
                 );
               })}
-          </div>
-        )}
+        </div>
         <div className="rail-section-group">
           <div className="rail-section-header-row">
             <span className="rail-section-title">

@@ -126,7 +126,15 @@ export class PluginResources {
   }
   list(): Json {
     return this.configs.map(
-      ({ id, endpoint, enabled, config_pin, grant_artifact, methods }) => ({
+      ({
+        id,
+        endpoint,
+        authorization,
+        enabled,
+        config_pin,
+        grant_artifact,
+        methods,
+      }) => ({
         id,
         endpoint,
         origin: new URL(endpoint).origin,
@@ -134,6 +142,12 @@ export class PluginResources {
         requires_reenable: enabled && grant_artifact !== this.artifact,
         config_pin,
         methods: [...methods],
+        has_authorization: Boolean(authorization),
+        authorization_scheme: !authorization
+          ? ""
+          : /^Bearer\s+/i.test(authorization)
+            ? "bearer"
+            : "raw",
       }),
     );
   }

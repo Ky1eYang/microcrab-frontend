@@ -5,12 +5,46 @@ import { hostReadiness } from "../../state/host-readiness";
 import { t } from "../../i18n";
 import { hostTerminalCode } from "../../client/host-quarantine";
 import { CommandError } from "../../client/errors";
+import type {
+  SshApprovedHostKey,
+  SshAuthFailureDetails,
+  SshConfigCatalog,
+  SshHostBinaryMissingDetails,
+  SshHostKeyChallenge,
+  SshHostKeyMismatch,
+  SshManagedKeypair,
+  SshMaskedServerPreset,
+  SshOwnerKeyMeta,
+  SshOwnerProfile,
+} from "../../client/host";
 import {
+  clearAllSshLocalCache,
+  deleteLocalKey,
+  deleteLocalProfile,
+  deleteLocalProfilesForProject,
+  getLocalKeyPem,
+  inspectOpenSshPrivateKey,
+  listLocalKeys,
+  listLocalProfiles,
+  saveLocalEncryptedKey,
+  saveLocalProfile,
+  type LocalSshKeyMeta,
+  type LocalSshProfile,
+} from "../../client/ssh-local-store";
+import {
+  buildSshLocator,
   hostCarrier,
   hostLocator,
   hostPreferenceScope,
 } from "../../client/host-locators";
 import { Icon } from "../shared";
+import {
+  buildSshPayload,
+  createEmptySshForm,
+  parseSshUrlToDraft,
+  SshConnectSection,
+  type SshFormState,
+} from "./SshConnectSection";
 import "../../styles/host-connection.css";
 
 const hostStatusKeys = new Set<string>([
@@ -96,6 +130,33 @@ export function RemoteConnectDialog() {
   const [error, setError] = useState(remotePopup?.error ?? "");
   const [name, setName] = useState("");
   const [directory, setDirectory] = useState(".");
+  const [sshForm, setSshForm] = useState<SshFormState>(() =>
+    createEmptySshForm(),
+  );
+  const [approvedHostKeys, setApprovedHostKeys] = useState<
+    SshApprovedHostKey[]
+  >([]);
+  const [serverPresets, setServerPresets] = useState<SshMaskedServerPreset[]>(
+    [],
+  );
+  const [ownerProfiles, setOwnerProfiles] = useState<SshOwnerProfile[]>([]);
+  const [ownerKeys, setOwnerKeys] = useState<SshOwnerKeyMeta[]>([]);
+  const [localProfiles, setLocalProfiles] = useState<LocalSshProfile[]>([]);
+  const [localKeys, setLocalKeys] = useState<LocalSshKeyMeta[]>([]);
+  const [loadingConfigHosts, setLoadingConfigHosts] = useState(false);
+  const [managedKeypair, setManagedKeypair] =
+    useState<SshManagedKeypair | null>(null);
+  const [loadingKeypair, setLoadingKeypair] = useState(false);
+  const [hostKeyChallenge, setHostKeyChallenge] =
+    useState<SshHostKeyChallenge | null>(null);
+  const [hostKeyMismatch, setHostKeyMismatch] =
+    useState<SshHostKeyMismatch | null>(null);
+  const [authFailure, setAuthFailure] =
+    useState<SshAuthFailureDetails | null>(null);
+  const [binaryMissing, setBinaryMissing] =
+    useState<SshHostBinaryMissingDetails | null>(null);
+  const loadedPresetsRef = useRef(false);
+  const prevProjectIdRef = useRef(projectId);
   const project = state.projects.find((p) => p.id === projectId);
   const locator = hostLocator(
     hostPreferenceScope(state.apiBase, state.authSession),
@@ -116,23 +177,212 @@ export function RemoteConnectDialog() {
   const connected = connection?.connected === true;
   const canControl = connection?.localControl !== false;
   useEffect(() => {
+    const prevProjectId = prevProjectIdRef.current;
+    prevProjectIdRef.current = projectId;
+    const transitioningFromCreate = prevProjectId === "" && projectId !== "";
     setEndpoint(locator ?? remotePopup?.endpoint ?? "");
     setRecover(false);
     setError(remotePopup?.error ?? "");
     setCode("");
+    if (!transitioningFromCreate) {
+      setApprovedHostKeys([]);
+      setHostKeyChallenge(null);
+      setHostKeyMismatch(null);
+      setAuthFailure(null);
+      setBinaryMissing(null);
+    }
+    const candidateSshUrl =
+      locator && hostCarrier(locator) === "ssh"
+        ? locator
+        : remotePopup?.endpoint && hostCarrier(remotePopup.endpoint) === "ssh"
+          ? remotePopup.endpoint
+          : "";
+    if (candidateSshUrl) {
+      const parsed = parseSshUrlToDraft(candidateSshUrl);
+      setSshForm((prev) => ({
+        ...(transitioningFromCreate ? prev : createEmptySshForm()),
+        host: parsed.host ?? (transitioningFromCreate ? prev.host : ""),
+        port: parsed.port ?? (transitioningFromCreate ? prev.port : ""),
+        username:
+          parsed.username ?? (transitioningFromCreate ? prev.username : ""),
+      }));
+    } else if (!transitioningFromCreate) {
+      setSshForm(createEmptySshForm());
+    }
     if (
       (locator && hostCarrier(locator) === "grpc") ||
       (!locator && remotePopup?.transport === "grpc")
     )
       setMode("grpc");
+    else if (
+      (locator && hostCarrier(locator) === "ssh") ||
+      (!locator && remotePopup?.transport === "ssh")
+    )
+      setMode("ssh");
     else setMode((current) => (current === "ssh" ? "ssh" : "relay"));
   }, [projectId, locator]);
 
-  const connect = async () => {
+  const reloadLocalSshCache = async () => {
+    try {
+      const [profiles, keys] = await Promise.all([
+        listLocalProfiles(),
+        listLocalKeys(),
+      ]);
+      setLocalProfiles(profiles);
+      setLocalKeys(keys);
+    } catch {
+      setLocalProfiles([]);
+      setLocalKeys([]);
+    }
+  };
+
+  const reloadConfigHosts = async () => {
+    setLoadingConfigHosts(true);
+    await reloadLocalSshCache();
+    try {
+      const res = (await dispatch({ type: "SshConfigHosts" })) as
+        | Partial<SshConfigCatalog>
+        | undefined;
+      setServerPresets(
+        Array.isArray(res?.server_presets) ? res.server_presets : [],
+      );
+      setOwnerProfiles(
+        Array.isArray(res?.owner_profiles) ? res.owner_profiles : [],
+      );
+      setOwnerKeys(Array.isArray(res?.owner_keys) ? res.owner_keys : []);
+      loadedPresetsRef.current = true;
+    } catch {
+      setServerPresets([]);
+      setOwnerProfiles([]);
+      setOwnerKeys([]);
+    } finally {
+      setLoadingConfigHosts(false);
+    }
+  };
+
+  const handleDeleteVaultProfile = async (id: string) => {
+    setBusy(true);
+    try {
+      await dispatch({ type: "SshDeleteVaultProfile", id });
+      await reloadConfigHosts();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteVaultKey = async (id: string) => {
+    setBusy(true);
+    try {
+      await dispatch({ type: "SshDeleteVaultKey", id });
+      setSshForm((prev) =>
+        prev.vaultKeyId === id ? { ...prev, vaultKeyId: "" } : prev,
+      );
+      await reloadConfigHosts();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteLocalProfile = async (id: string) => {
+    setBusy(true);
+    try {
+      await deleteLocalProfile(id);
+      await reloadLocalSshCache();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteLocalKey = async (id: string) => {
+    setBusy(true);
+    try {
+      await deleteLocalKey(id);
+      setSshForm((prev) =>
+        prev.localKeyId === id ? { ...prev, localKeyId: "" } : prev,
+      );
+      await reloadLocalSshCache();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearLocalCache = async () => {
+    setBusy(true);
+    try {
+      await clearAllSshLocalCache();
+      setSshForm((prev) => ({
+        ...prev,
+        localKeyId: "",
+        privateKeyPem: "",
+        keyLabel: "",
+        passphrase: "",
+      }));
+      await reloadLocalSshCache();
+      void dispatch({
+        type: "ShowToast",
+        text: t("hostDlg.ssh.localCacheCleared"),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode === "ssh" && !loadedPresetsRef.current) {
+      void reloadConfigHosts();
+    }
+  }, [mode]);
+
+  const ensureKeypair = async () => {
+    setLoadingKeypair(true);
+    try {
+      const kp = (await dispatch({
+        type: "SshEnsureKeypair",
+      })) as SshManagedKeypair;
+      setManagedKeypair(kp);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingKeypair(false);
+    }
+  };
+
+  const removeKnownHost = async (host: string, port: number) => {
+    setBusy(true);
+    setError("");
+    try {
+      await dispatch({ type: "SshRemoveKnownHost", host, port });
+      setHostKeyMismatch(null);
+      setError(t("hostDlg.ssh.knownHostRemoved"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeDialog = () => {
+    setSshForm((prev) => ({
+      ...prev,
+      privateKeyPem: "",
+      passphrase: "",
+    }));
+    dispatch({ type: "CloseRemoteConnectDialog" });
+  };
+
+  const connect = async (approvedOverride?: SshApprovedHostKey[]) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError("");
+    setHostKeyChallenge(null);
+    setHostKeyMismatch(null);
+    setAuthFailure(null);
+    setBinaryMissing(null);
     const popup = state.popup;
     const owner = state.authSession?.principal?.owner;
     const current = () =>
@@ -141,44 +391,285 @@ export function RemoteConnectDialog() {
     const freshCode = code.trim() || undefined;
     // Clear the one-use input before awaiting an uncertain network response.
     setCode("");
+    const effectiveApproved = approvedOverride ?? approvedHostKeys;
+    const sshPort = Number.parseInt(sshForm.port.trim(), 10);
+    const effectiveHost = sshForm.presetAlias.trim() || sshForm.host.trim();
+    const effectiveEndpoint =
+      mode === "ssh"
+        ? sshForm.presetAlias.trim()
+          ? `ssh://${sshForm.presetAlias.trim()}`
+          : buildSshLocator(
+              effectiveHost,
+              sshForm.username,
+              Number.isInteger(sshPort) && sshPort > 0 ? sshPort : undefined,
+            )
+        : endpoint.trim();
+    let sshPayload: import("../../client/host").SshConnectParams | undefined;
+    let resolvedLocalKeyId = sshForm.localKeyId.trim();
     try {
+      if (mode === "ssh") {
+        let vaultKeyOverride: string | undefined;
+        let inlineKeyOverride: string | undefined;
+        if (!sshForm.presetAlias.trim()) {
+          if (sshForm.storageMode === "server_vault") {
+            const rawPem = sshForm.privateKeyPem.trim();
+            if (sshForm.host.trim()) {
+              const saved = (await dispatch({
+                type: "SshSaveVaultProfile",
+                profile: {
+                  ...(sshForm.profileId ? { id: sshForm.profileId } : {}),
+                  ...(sshForm.profileLabel.trim()
+                    ? { label: sshForm.profileLabel.trim() }
+                    : {}),
+                  host: sshForm.host.trim(),
+                  ...(Number.isInteger(sshPort) && sshPort > 0
+                    ? { port: sshPort }
+                    : {}),
+                  ...(sshForm.username.trim()
+                    ? { username: sshForm.username.trim() }
+                    : {}),
+                  ...(sshForm.vaultKeyId.trim()
+                    ? { vault_key_id: sshForm.vaultKeyId.trim() }
+                    : {}),
+                  ...(rawPem ? { private_key_pem: rawPem } : {}),
+                  ...(sshForm.keyLabel.trim()
+                    ? { key_label: sshForm.keyLabel.trim() }
+                    : {}),
+                  proxy_jump: sshForm.proxyJump
+                    .filter((h) => h.host.trim())
+                    .map((h) => {
+                      const hp = Number.parseInt(h.port.trim(), 10);
+                      return {
+                        host: h.host.trim(),
+                        ...(Number.isInteger(hp) && hp > 0 ? { port: hp } : {}),
+                        ...(h.username.trim()
+                          ? { username: h.username.trim() }
+                          : {}),
+                        ...(h.vaultKeyId.trim()
+                          ? { vault_key_id: h.vaultKeyId.trim() }
+                          : {}),
+                      };
+                    }),
+                  ...(sshForm.workspaceRoot.trim()
+                    ? { workspace_root: sshForm.workspaceRoot.trim() }
+                    : {}),
+                  ...(sshForm.remoteStateDir.trim()
+                    ? { remote_state_dir: sshForm.remoteStateDir.trim() }
+                    : {}),
+                },
+              })) as
+                | {
+                    profile?: SshOwnerProfile;
+                    key?: SshOwnerKeyMeta | null;
+                  }
+                | undefined;
+              vaultKeyOverride =
+                saved?.key?.key_id ?? saved?.profile?.vault_key_id ?? undefined;
+              if (saved?.profile) {
+                setSshForm((prev) => ({
+                  ...prev,
+                  profileId: saved.profile!.id,
+                  vaultKeyId: vaultKeyOverride ?? prev.vaultKeyId,
+                  privateKeyPem: "",
+                }));
+              }
+              await reloadConfigHosts();
+            }
+          } else {
+            const rawPem = sshForm.privateKeyPem.trim();
+            resolvedLocalKeyId = sshForm.localKeyId.trim();
+            if (rawPem) {
+              inlineKeyOverride = rawPem;
+              const info = inspectOpenSshPrivateKey(rawPem);
+              if (
+                info.valid &&
+                info.encrypted &&
+                sshForm.saveEncryptedKeyToBrowser
+              ) {
+                const savedKey = await saveLocalEncryptedKey(
+                  sshForm.keyLabel.trim() || sshForm.host.trim() || "SSH Key",
+                  rawPem,
+                );
+                resolvedLocalKeyId = savedKey.key_id;
+                setSshForm((prev) => ({
+                  ...prev,
+                  localKeyId: savedKey.key_id,
+                }));
+              }
+            } else if (resolvedLocalKeyId) {
+              const cachedPem = await getLocalKeyPem(resolvedLocalKeyId);
+              if (cachedPem) inlineKeyOverride = cachedPem;
+            }
+            if (sshForm.host.trim()) {
+              await saveLocalProfile({
+                ...(sshForm.profileId ? { id: sshForm.profileId } : {}),
+                ...(projectId ? { project_id: projectId } : {}),
+                label: sshForm.profileLabel.trim() || sshForm.host.trim(),
+                host: sshForm.host.trim(),
+                ...(Number.isInteger(sshPort) && sshPort > 0
+                  ? { port: sshPort }
+                  : {}),
+                ...(sshForm.username.trim()
+                  ? { username: sshForm.username.trim() }
+                  : {}),
+                ...(resolvedLocalKeyId
+                  ? { local_key_id: resolvedLocalKeyId }
+                  : {}),
+                proxy_jump: sshForm.proxyJump
+                  .filter((h) => h.host.trim())
+                  .map((h) => {
+                    const hp = Number.parseInt(h.port.trim(), 10);
+                    return {
+                      host: h.host.trim(),
+                      ...(Number.isInteger(hp) && hp > 0 ? { port: hp } : {}),
+                      ...(h.username.trim()
+                        ? { username: h.username.trim() }
+                        : {}),
+                    };
+                  }),
+                ...(sshForm.workspaceRoot.trim()
+                  ? { workspace_root: sshForm.workspaceRoot.trim() }
+                  : {}),
+                ...(sshForm.remoteStateDir.trim()
+                  ? { remote_state_dir: sshForm.remoteStateDir.trim() }
+                  : {}),
+              });
+              await reloadLocalSshCache();
+            }
+          }
+        }
+        sshPayload = buildSshPayload(sshForm, creating, effectiveApproved, {
+          vaultKeyId: vaultKeyOverride,
+          inlinePrivateKey: inlineKeyOverride,
+        });
+      }
       const result = await dispatch(
         creating
           ? {
               type: "CreateConnectedProject",
               name: name.trim(),
-              root: directory.trim() || ".",
-              endpoint: endpoint.trim(),
-              pairingToken: freshCode,
-              transport: mode === "grpc" ? "grpc" : "relay",
+              root:
+                mode === "ssh"
+                  ? sshForm.workspaceRoot.trim() || "~"
+                  : directory.trim() || ".",
+              endpoint: effectiveEndpoint,
+              pairingToken: mode === "ssh" ? undefined : freshCode,
+              transport:
+                mode === "ssh" ? "ssh" : mode === "grpc" ? "grpc" : "relay",
+              ssh: sshPayload,
             }
           : {
               type: "ConnectHost",
               projectId,
-              endpoint: showAddress ? endpoint.trim() : undefined,
-              pairingToken: freshCode,
-              transport: mode === "grpc" ? "grpc" : "relay",
+              endpoint:
+                mode === "ssh" || showAddress ? effectiveEndpoint : undefined,
+              pairingToken: mode === "ssh" ? undefined : freshCode,
+              transport:
+                mode === "ssh" ? "ssh" : mode === "grpc" ? "grpc" : "relay",
+              ssh: sshPayload,
             },
       );
       if (!current()) return;
       if (result) {
+        const connectedProjectId =
+          store.getSnapshot().hostConnection?.projectId || projectId;
+        if (
+          mode === "ssh" &&
+          !sshForm.presetAlias.trim() &&
+          sshForm.storageMode === "browser_local" &&
+          sshForm.host.trim() &&
+          connectedProjectId
+        ) {
+          await saveLocalProfile({
+            ...(sshForm.profileId ? { id: sshForm.profileId } : {}),
+            project_id: connectedProjectId,
+            label: sshForm.profileLabel.trim() || sshForm.host.trim(),
+            host: sshForm.host.trim(),
+            ...(Number.isInteger(sshPort) && sshPort > 0
+              ? { port: sshPort }
+              : {}),
+            ...(sshForm.username.trim()
+              ? { username: sshForm.username.trim() }
+              : {}),
+            ...(resolvedLocalKeyId
+              ? { local_key_id: resolvedLocalKeyId }
+              : {}),
+            proxy_jump: sshForm.proxyJump
+              .filter((h) => h.host.trim())
+              .map((h) => {
+                const hp = Number.parseInt(h.port.trim(), 10);
+                return {
+                  host: h.host.trim(),
+                  ...(Number.isInteger(hp) && hp > 0 ? { port: hp } : {}),
+                  ...(h.username.trim() ? { username: h.username.trim() } : {}),
+                };
+              }),
+            ...(sshForm.workspaceRoot.trim()
+              ? { workspace_root: sshForm.workspaceRoot.trim() }
+              : {}),
+            ...(sshForm.remoteStateDir.trim()
+              ? { remote_state_dir: sshForm.remoteStateDir.trim() }
+              : {}),
+          }).catch(() => {});
+        } else if (
+          mode === "ssh" &&
+          connectedProjectId &&
+          (sshForm.presetAlias.trim() || sshForm.storageMode === "server_vault")
+        ) {
+          await deleteLocalProfilesForProject(connectedProjectId).catch(
+            () => {},
+          );
+        }
+        setSshForm((prev) => ({
+          ...prev,
+          privateKeyPem: "",
+          passphrase: "",
+        }));
+        setApprovedHostKeys([]);
         dispatch({ type: "CloseRemoteConnectDialog" });
       } else setError(t("hostDlg.incomplete"));
     } catch (e) {
-      if (!current()) return;
+      const currentPopup = store.getSnapshot().popup;
+      const sameOwner =
+        store.getSnapshot().authSession?.principal?.owner === owner;
+      if (!sameOwner || (currentPopup.type !== "createProject" && currentPopup.type !== "remoteConnect"))
+        return;
       const provisionalId = (e as { provisionalProjectId?: string })
         ?.provisionalProjectId;
       if (provisionalId) {
         await dispatch({
           type: "OpenRemoteConnectDialog",
           projectId: provisionalId,
-          error: e instanceof Error ? e.message : String(e),
-          endpoint: endpoint.trim(),
-          transport: mode === "grpc" ? "grpc" : "relay",
+          error:
+            e instanceof CommandError &&
+            [
+              "ssh_host_key_confirmation_required",
+              "ssh_host_key_mismatch",
+              "ssh_auth_failed",
+              "ssh_host_binary_missing",
+            ].includes(e.code)
+              ? ""
+              : e instanceof Error
+                ? e.message
+                : String(e),
+          endpoint: effectiveEndpoint,
+          transport: mode === "ssh" ? "ssh" : mode === "grpc" ? "grpc" : "relay",
         });
       }
       const errorCode = e instanceof CommandError ? e.code : undefined;
-      if (errorCode === "resume_rejected" || errorCode === "pairing_required") {
+      const details = e instanceof CommandError ? e.details : undefined;
+      if (errorCode === "ssh_host_key_confirmation_required" && details) {
+        setHostKeyChallenge(details as unknown as SshHostKeyChallenge);
+      } else if (errorCode === "ssh_host_key_mismatch" && details) {
+        setHostKeyMismatch(details as unknown as SshHostKeyMismatch);
+      } else if (errorCode === "ssh_auth_failed" && details) {
+        setAuthFailure(details as unknown as SshAuthFailureDetails);
+      } else if (errorCode === "ssh_host_binary_missing" && details) {
+        setBinaryMissing(details as unknown as SshHostBinaryMissingDetails);
+      } else if (
+        errorCode === "resume_rejected" ||
+        errorCode === "pairing_required"
+      ) {
         setError(hostReason[errorCode]);
       } else {
         setError(e instanceof Error ? e.message : String(e));
@@ -206,7 +697,7 @@ export function RemoteConnectDialog() {
             type="button"
             title={t("hostDlg.close")}
             aria-label={t("hostDlg.closeDialog")}
-            onClick={() => dispatch({ type: "CloseRemoteConnectDialog" })}
+            onClick={closeDialog}
           >
             <Icon name="close" size={18} />
           </button>
@@ -245,9 +736,84 @@ export function RemoteConnectDialog() {
             ))}
           </div>
           {mode === "ssh" ? (
-            <div className="host-connect-note" role="status">
-              {t("hostDlg.sshNote")}
-            </div>
+            <>
+              <SshConnectSection
+                creating={creating}
+                busy={busy}
+                project={project}
+                projects={state.projects}
+                name={name}
+                setName={setName}
+                form={sshForm}
+                setForm={setSshForm}
+                serverPresets={serverPresets}
+                ownerProfiles={ownerProfiles}
+                ownerKeys={ownerKeys}
+                localProfiles={localProfiles}
+                localKeys={localKeys}
+                loadingConfigHosts={loadingConfigHosts}
+                onReloadConfigHosts={() => void reloadConfigHosts()}
+                onDeleteVaultProfile={(id) => void handleDeleteVaultProfile(id)}
+                onDeleteVaultKey={(id) => void handleDeleteVaultKey(id)}
+                onDeleteLocalProfile={(id) => void handleDeleteLocalProfile(id)}
+                onDeleteLocalKey={(id) => void handleDeleteLocalKey(id)}
+                onClearLocalCache={() => void handleClearLocalCache()}
+                managedKeypair={managedKeypair}
+                loadingKeypair={loadingKeypair}
+                onEnsureKeypair={() => void ensureKeypair()}
+                hostKeyChallenge={hostKeyChallenge}
+                hostKeyMismatch={hostKeyMismatch}
+                authFailure={authFailure}
+                binaryMissing={binaryMissing}
+                onApproveHostKey={(challenge) => {
+                  const nextApproved = [
+                    ...approvedHostKeys,
+                    {
+                      host: challenge.host,
+                      port: challenge.port,
+                      fingerprint_sha256: challenge.fingerprint_sha256,
+                    },
+                  ];
+                  setApprovedHostKeys(nextApproved);
+                  void connect(nextApproved);
+                }}
+                onCancelHostKey={() => setHostKeyChallenge(null)}
+                onRemoveKnownHost={(host, port) =>
+                  void removeKnownHost(host, port)
+                }
+                onRetryConnect={() => void connect()}
+              />
+              {!creating && (connection || terminal) && (
+                <div
+                  className="host-connect-note"
+                  role="status"
+                  data-testid="host-status"
+                  data-ready={readiness.ready}
+                >
+                  <strong>
+                    {t("hostDlg.status", {
+                      status: hostStatusLabel(readiness.status),
+                    })}
+                  </strong>
+                  {connection?.connected && connection.carrierMode && (
+                    <div data-testid="host-carrier-mode">
+                      {t(`host.carrier.${connection.carrierMode}`)}
+                    </div>
+                  )}
+                  {connection?.workspace && (
+                    <div>
+                      {t("hostDlg.bridgeWorkspace")}
+                      <code>{connection.workspace}</code>
+                    </div>
+                  )}
+                </div>
+              )}
+              {error && (
+                <div role="alert" className="host-connect-error">
+                  {error}
+                </div>
+              )}
+            </>
           ) : (
             <>
               <div className="host-connect-note">{t("hostDlg.note")}</div>
@@ -555,45 +1121,40 @@ export function RemoteConnectDialog() {
           )}
         </div>
         <div className="dialog-actions host-connect-actions">
-          <button
-            className="ghost-btn"
-            onClick={() => dispatch({ type: "CloseRemoteConnectDialog" })}
-          >
+          <button className="ghost-btn" onClick={closeDialog}>
             {t("hostDlg.close")}
           </button>
-          {mode !== "ssh" && (
-            <>
-              <button
-                className="ghost-btn"
-                disabled={busy || !connection || !project || !canControl}
-                onClick={() =>
-                  void dispatch({ type: "DisconnectHost", projectId })
-                }
-              >
-                {t("hostDlg.disconnect")}
-              </button>
-              <button
-                className="primary-btn"
-                disabled={
-                  busy ||
-                  state.connection !== "ws" ||
-                  (creating ? !name.trim() : !project) ||
-                  (!!showAddress && !endpoint.trim())
-                }
-                onClick={() => void connect()}
-              >
-                {busy
-                  ? t("hostDlg.connecting")
-                  : creating
-                    ? t("hostDlg.createConnect")
-                    : code
-                      ? t("hostDlg.pairConnect")
-                      : connected
-                        ? t("hostDlg.reconnect")
-                        : t("hostDlg.connect")}
-              </button>
-            </>
-          )}
+          <button
+            className="ghost-btn"
+            disabled={busy || !connection || !project || !canControl}
+            onClick={() =>
+              void dispatch({ type: "DisconnectHost", projectId })
+            }
+          >
+            {t("hostDlg.disconnect")}
+          </button>
+          <button
+            className="primary-btn"
+            disabled={
+              busy ||
+              state.connection !== "ws" ||
+              (creating ? !name.trim() : !project) ||
+              (mode === "ssh"
+                ? !sshForm.host.trim()
+                : !!showAddress && !endpoint.trim())
+            }
+            onClick={() => void connect()}
+          >
+            {busy
+              ? t("hostDlg.connecting")
+              : creating
+                ? t("hostDlg.createConnect")
+                : mode !== "ssh" && code
+                  ? t("hostDlg.pairConnect")
+                  : connected
+                    ? t("hostDlg.reconnect")
+                    : t("hostDlg.connect")}
+          </button>
         </div>
       </div>
     </div>

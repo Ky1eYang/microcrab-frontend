@@ -3,6 +3,7 @@ import type {
   ModelProtocol,
   Permission,
   PermissionAction,
+  PromptProvenance,
 } from "./types";
 import { isRecord, validatePermission } from "./permissions";
 
@@ -75,6 +76,7 @@ export interface SettingsSnapshot {
   overrides: SettingsOverrides;
   effective: SettingsValues;
   sources: Record<string, "admin" | "user" | "project" | "session">;
+  prompt_provenance?: PromptProvenance;
   constraints: {
     limits: Limits;
   };

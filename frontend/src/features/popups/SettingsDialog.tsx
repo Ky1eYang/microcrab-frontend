@@ -7,17 +7,23 @@ import {
   resetBrowserHostOrigins,
   saveBrowserHostOrigins,
 } from "../../client/browser-host";
+import { buildSha256, frontendSha256 } from "../../client/build-identity";
 import { useApp } from "../../state";
 import { Icon } from "../shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ThemePreference } from "../../client/theme";
+import type { AccentPreset, ThemePreference } from "../../client/theme";
 import type { LocalePreference } from "../../i18n";
 import { t } from "../../i18n";
 import { trapFocus } from "../../client/viewport";
 import { unsupported } from "../../client/unsupported";
 import type { ReactNode } from "react";
-import { ClientToolsSettings } from "../ClientToolsSettings";
-import { buildSha256, frontendSha256 } from "../../client/build-identity";
+import {
+  clearLocalStorageMicrocrab,
+  deleteIndexedDb,
+  inspectBrowserCache,
+  type BrowserCacheSnapshot,
+} from "../../client/browser-cache";
+import { clearAllSshLocalCache } from "../../client/ssh-local-store";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import "../../styles/settings-dialog.css";
 
@@ -44,6 +50,44 @@ function ThemeRadioGroup({
         value: option,
         label: t(label),
         testId: `theme-option-${option}`,
+      }))}
+    />
+  );
+}
+
+const ACCENT_OPTIONS: [AccentPreset, string][] = [
+  ["cobalt", "settingsDlg.accent.cobalt"],
+  ["terracotta", "settingsDlg.accent.terracotta"],
+  ["pine", "settingsDlg.accent.pine"],
+  ["monochrome", "settingsDlg.accent.monochrome"],
+];
+
+function AccentRadioGroup({
+  value,
+  onChange,
+}: {
+  value: AccentPreset;
+  onChange: (value: AccentPreset) => void;
+}) {
+  return (
+    <SegmentedControl
+      label={t("settingsDlg.accentColor")}
+      testId="accent-options"
+      className="accent-segmented-control"
+      value={value}
+      onChange={onChange}
+      options={ACCENT_OPTIONS.map(([option, label]) => ({
+        value: option,
+        testId: `accent-option-${option}`,
+        label: (
+          <span className="accent-option-label">
+            <span
+              className={`accent-swatch accent-swatch-${option}`}
+              aria-hidden="true"
+            />
+            <span>{t(label)}</span>
+          </span>
+        ),
       }))}
     />
   );
@@ -230,11 +274,6 @@ export function SettingsDialog() {
       t("settingsDlg.tab.backendTitle"),
     ],
     [
-      "client-tools",
-      t("clientTools.title"),
-      t("clientTools.title"),
-    ],
-    [
       "appearance",
       t("settingsDlg.tab.appearance"),
       t("settingsDlg.tab.appearanceTitle"),
@@ -251,6 +290,22 @@ export function SettingsDialog() {
     ],
     ["about", t("settingsDlg.tab.about"), t("settingsDlg.tab.about")],
   ];
+  const [cacheSnapshot, setCacheSnapshot] =
+    useState<BrowserCacheSnapshot | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const refreshBrowserCache = async () => {
+    setCacheBusy(true);
+    try {
+      setCacheSnapshot(await inspectBrowserCache());
+    } finally {
+      setCacheBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (p.tab === "storage") {
+      void refreshBrowserCache();
+    }
+  }, [p.tab]);
   const navIcon = (tab: string) => (
     <svg
       className="settings-nav-icon"
@@ -267,10 +322,6 @@ export function SettingsDialog() {
       {tab === "session-config" ? (
         <>
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-        </>
-      ) : tab === "client-tools" ? (
-        <>
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
         </>
       ) : tab === "backend" ? (
         <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -313,8 +364,8 @@ export function SettingsDialog() {
         <aside className="settings-nav">
           <div className="settings-nav-title">{t("settingsDlg.title")}</div>
           {[
-            [0, 4, t("settingsDlg.group.system")],
-            [4, 7, t("settingsDlg.group.data")],
+            [0, 3, t("settingsDlg.group.system")],
+            [3, 6, t("settingsDlg.group.data")],
           ].map(([start, end, title]) => (
             <div className="settings-nav-group" key={String(title)}>
               <div className="settings-nav-group-label">{title}</div>
@@ -641,7 +692,6 @@ export function SettingsDialog() {
                   </div>
                 </>
               )}
-              {p.tab === "client-tools" && <ClientToolsSettings />}
               {p.tab === "appearance" && (
                 <>
                   <p className="settings-description">
@@ -662,6 +712,15 @@ export function SettingsDialog() {
                       <ThemeRadioGroup
                         value={state.theme}
                         onChange={(theme) => emit("SetTheme", theme)}
+                      />
+                    </Row>
+                    <Row
+                      label={t("settingsDlg.accentColor")}
+                      sub={t("settingsDlg.accentSub")}
+                    >
+                      <AccentRadioGroup
+                        value={state.accent}
+                        onChange={(accent) => emit("SetAccent", accent)}
                       />
                     </Row>
                     <Row
@@ -714,20 +773,120 @@ export function SettingsDialog() {
                 </>
               )}
               {p.tab === "storage" && (
-                <>
+                <div data-testid="settings-storage-panel">
                   <p className="settings-description">
                     {t("settingsDlg.storageIntro")}
                   </p>
+                  <div className="settings-card">
+                    <div className="settings-card-title">
+                      {t("settingsDlg.cache.indexedDbTitle")}
+                    </div>
+                    <Row
+                      label={t("settingsDlg.cache.sshSummaryLabel")}
+                      sub={t("settingsDlg.cache.sshSummarySub", {
+                        profiles: cacheSnapshot?.sshProfiles ?? 0,
+                        keys: cacheSnapshot?.sshKeys ?? 0,
+                      })}
+                    >
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        data-testid="settings-clear-ssh-cache"
+                        disabled={cacheBusy}
+                        onClick={() => {
+                          setCacheBusy(true);
+                          void clearAllSshLocalCache()
+                            .then(() => refreshBrowserCache())
+                            .then(() =>
+                              dispatch({
+                                type: "ShowToast",
+                                text: t("settingsDlg.cache.cleared"),
+                              }),
+                            )
+                            .catch(() => {})
+                            .finally(() => setCacheBusy(false));
+                        }}
+                      >
+                        {t("settingsDlg.cache.clearSsh")}
+                      </button>
+                    </Row>
+                    {cacheSnapshot && cacheSnapshot.databases.length > 0 ? (
+                      cacheSnapshot.databases.map((db) => (
+                        <Row
+                          key={db.name}
+                          label={db.name}
+                          sub={db.detail}
+                          mono
+                        >
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            data-testid={`settings-clear-idb-${db.name}`}
+                            disabled={cacheBusy}
+                            onClick={() => {
+                              setCacheBusy(true);
+                              void deleteIndexedDb(db.name)
+                                .then(() => refreshBrowserCache())
+                                .then(() =>
+                                  dispatch({
+                                    type: "ShowToast",
+                                    text: t("settingsDlg.cache.cleared"),
+                                  }),
+                                )
+                                .catch(() => {})
+                                .finally(() => setCacheBusy(false));
+                            }}
+                          >
+                            {t("settingsDlg.cache.deleteDb")}
+                          </button>
+                        </Row>
+                      ))
+                    ) : (
+                      <Row
+                        label={t("settingsDlg.cache.noIndexedDb")}
+                        sub={t("settingsDlg.cache.noIndexedDbSub")}
+                      />
+                    )}
+                    <div className="settings-actions">
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        disabled={cacheBusy}
+                        onClick={() => void refreshBrowserCache()}
+                      >
+                        {t("settingsDlg.cache.refresh")}
+                      </button>
+                    </div>
+                  </div>
                   <div className="settings-card">
                     <div className="settings-card-title">
                       {t("settingsDlg.localCache")}
                     </div>
                     <Row
                       label={t("settingsDlg.storageItems")}
-                      sub={t("settingsDlg.storageSub")}
-                    />
+                      sub={t("settingsDlg.cache.localStorageSub", {
+                        count: cacheSnapshot?.localStorageKeys.length ?? 0,
+                      })}
+                    >
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        data-testid="settings-clear-localstorage"
+                        disabled={cacheBusy}
+                        onClick={() => {
+                          clearLocalStorageMicrocrab();
+                          void refreshBrowserCache();
+                          void dispatch({
+                            type: "ShowToast",
+                            text: t("settingsDlg.cache.cleared"),
+                          });
+                        }}
+                      >
+                        {t("settingsDlg.cache.clearLocalStorage")}
+                      </button>
+                    </Row>
                   </div>
-                </>
+                </div>
               )}
               {p.tab === "about" && (
                 <div className="settings-card">

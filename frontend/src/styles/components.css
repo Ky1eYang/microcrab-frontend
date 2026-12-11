@@ -254,6 +254,14 @@
   line-height: 1;
 }
 
+.session-status-awaiting {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--warn);
+  line-height: 1;
+}
+
 .session-status-spinner {
   display: inline-flex;
   align-items: center;
@@ -678,7 +686,7 @@
   margin: 0 auto 20px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  border-radius: var(--r-md);
   padding: 10px 12px 10px 16px;
   display: flex;
   align-items: flex-end;
@@ -957,7 +965,7 @@
 .settings-card {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -1156,6 +1164,12 @@
   background: color-mix(in srgb, var(--danger) 15%, transparent);
   color: var(--danger);
   border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
 }
 
 .about-brand-section {
@@ -3951,7 +3965,7 @@
   box-sizing: border-box;
   border: 1px solid var(--border);
   background: color-mix(in oklab, var(--bg-subtle) 55%, transparent);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   overflow: hidden;
   margin: 4px 0;
 }
@@ -6463,7 +6477,7 @@
   padding: 10px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
 
 .project-ref-kind {

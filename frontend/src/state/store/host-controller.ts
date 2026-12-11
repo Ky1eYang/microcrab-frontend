@@ -17,6 +17,7 @@ import {
   quarantinedHost,
   quarantineHost,
 } from "../../client/host-quarantine";
+import { getLocalProfileForProject } from "../../client/ssh-local-store";
 import type {
   AgentInfo,
   AppState,
@@ -316,6 +317,7 @@ export class StoreHostController {
               ...project,
               host_connected: connected,
               status: connected ? "online" : "offline",
+              ...(connected ? { provisional: false } : {}),
             }
           : project,
       ),
@@ -325,6 +327,7 @@ export class StoreHostController {
               ...project,
               host_connected: connected,
               status: connected ? "online" : "offline",
+              ...(connected ? { provisional: false } : {}),
             }
           : project,
       ),
@@ -706,11 +709,13 @@ export class StoreHostController {
         ? "relay"
         : carrier === "server_direct_grpc"
           ? "grpc"
-          : carrier === "server_direct_outbound"
-            ? "outbound"
-            : legacyLocal
-              ? (localTransport ?? undefined)
-              : undefined;
+          : carrier === "server_direct_ssh"
+            ? "ssh"
+            : carrier === "server_direct_outbound"
+              ? "outbound"
+              : legacyLocal
+                ? (localTransport ?? undefined)
+                : undefined;
     const changed =
       prior?.projectId !== projectId ||
       oldGeneration !== generation ||
@@ -725,6 +730,7 @@ export class StoreHostController {
             ...item,
             host_connected: patch.connected,
             status: patch.connected ? "online" : "offline",
+            ...(patch.connected ? { provisional: false } : {}),
           };
     const pinnedSession =
       !!state.sessionId && selectedProjectId(state) === projectId;
@@ -1123,10 +1129,11 @@ export class StoreHostController {
     projectId: string,
     requestedEndpoint?: string,
     pairingToken?: string,
-    transport?: "relay" | "grpc",
+    transport?: "relay" | "grpc" | "ssh",
     trigger: HostLifecycleTrigger = "action:connect_host",
     restoreSession = true,
     automatic = false,
+    ssh?: import("../../client/host").SshConnectParams,
   ): Promise<any> {
     const state = this.deps.getState();
     const api = this.deps.getApi();
@@ -1220,6 +1227,47 @@ export class StoreHostController {
     });
     const attachment = { attempt, projectId };
     this.hostAttachment = attachment;
+    let effectiveSsh = ssh;
+    if (carrier === "ssh" && !effectiveSsh) {
+      const localProfile = await getLocalProfileForProject(projectId).catch(
+        () => null,
+      );
+      let targetHost = "";
+      try {
+        targetHost = new URL(endpoint).hostname.replace(/^\[|\]$/g, "");
+      } catch {
+        targetHost = "";
+      }
+      const matchesEndpoint =
+        localProfile &&
+        localProfile.host.trim() &&
+        (!targetHost ||
+          localProfile.host.trim().toLowerCase() === targetHost.toLowerCase());
+      if (localProfile && matchesEndpoint) {
+        effectiveSsh = {
+          host: localProfile.host,
+          ...(localProfile.port ? { port: localProfile.port } : {}),
+          ...(localProfile.username
+            ? { username: localProfile.username }
+            : {}),
+          ...(localProfile.proxy_jump.length > 0
+            ? {
+                proxy_jump: localProfile.proxy_jump.map((hop) => ({
+                  host: hop.host,
+                  ...(hop.port ? { port: hop.port } : {}),
+                  ...(hop.username ? { username: hop.username } : {}),
+                })),
+              }
+            : {}),
+          ...(localProfile.workspace_root
+            ? { workspace_root: localProfile.workspace_root }
+            : {}),
+          ...(localProfile.remote_state_dir
+            ? { remote_state_dir: localProfile.remote_state_dir }
+            : {}),
+        };
+      }
+    }
     try {
       let descriptor;
       let relayState = "connecting";
@@ -1295,6 +1343,7 @@ export class StoreHostController {
             expectedWorkspaceId: project.workspace_id || undefined,
             onlyIfUnattached: automatic,
             trigger,
+            ssh: effectiveSsh,
           },
         );
         if (!current()) return;
@@ -1367,6 +1416,7 @@ export class StoreHostController {
               trigger,
               restoreSession,
               automatic,
+              ssh,
             );
           } catch (verificationError) {
             failure = verificationError;
@@ -1419,11 +1469,13 @@ export class StoreHostController {
       const carrierMode =
         effective === "relay"
           ? "browser_relay_active"
-          : effective === "grpc"
-            ? "server_direct_grpc"
-            : effective === "outbound"
-              ? "server_direct_outbound"
-              : undefined;
+          : effective === "ssh"
+            ? "server_direct_ssh"
+            : effective === "grpc"
+              ? "server_direct_grpc"
+              : effective === "outbound"
+                ? "server_direct_outbound"
+                : undefined;
       const draftProjectChanged =
         latestBeforeUpdate.draftWorkspace.projectId !== projectId;
       this.deps.update({
@@ -1457,6 +1509,7 @@ export class StoreHostController {
                 host_id: descriptor.host_id,
                 workspace_id: descriptor.workspace_id,
                 root: descriptor.workspace_root,
+                provisional: false,
                 host_connected: true,
                 status: "online",
               }
@@ -1467,6 +1520,7 @@ export class StoreHostController {
             ? {
                 ...p,
                 path: descriptor.workspace_root,
+                provisional: false,
                 host_connected: true,
                 status: "online",
               }
